@@ -1,0 +1,107 @@
+{
+  "name": "metaml-workbench-explorer",
+  "displayName": "MetaML Workbench Explorer",
+  "description": "Inspect and operate generated MetaML Target Platform projects (Proxy/Twin, delegates, BPMN) from VS Code.",
+  "version": "0.1.0",
+  "publisher": "metaml-team3",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "workspaceContains:**/.metaml-project.properties"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "views": {
+      "explorer": [
+        {
+          "id": "metaml.explorer",
+          "name": "MetaML Target Platforms"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "metaml.launch",
+        "title": "MetaML: Launch Target Platform",
+        "icon": "$(play)"
+      },
+      {
+        "command": "metaml.openTargetPlatform",
+        "title": "MetaML: Open Target Platform",
+        "icon": "$(browser)"
+      },
+      {
+        "command": "metaml.stop",
+        "title": "MetaML: Stop Target Platform",
+        "icon": "$(stop)"
+      },
+      {
+        "command": "metaml.refresh",
+        "title": "MetaML: Refresh",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "metaml.openFile",
+        "title": "MetaML: Open File"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "metaml.refresh",
+          "when": "view == metaml.explorer",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "metaml.launch",
+          "when": "view == metaml.explorer && (viewItem == metaml.project.stopped || viewItem == metaml.project.unknown || viewItem == metaml.project)",
+          "group": "inline@1"
+        },
+        {
+          "command": "metaml.openTargetPlatform",
+          "when": "view == metaml.explorer && viewItem == metaml.project.running",
+          "group": "inline@1"
+        },
+        {
+          "command": "metaml.stop",
+          "when": "view == metaml.explorer && viewItem == metaml.project.running",
+          "group": "inline@2"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "MetaML Workbench Explorer",
+      "properties": {
+        "metaml.workbenchBaseUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:8082",
+          "description": "Base URL of the running MetaML Workbench backend (wbapi module)."
+        },
+        "metaml.pollIntervalSeconds": {
+          "type": "number",
+          "default": 15,
+          "description": "How often to poll the Workbench for running-project status. Set to 0 to disable polling."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "test:unit": "tsc -p tsconfig.test.json && node --test out-test/test/*.test.js",
+    "test": "npm run test:unit"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^3.9.2",
+    "typescript": "^5.4.0"
+  }
+}
