@@ -18,6 +18,13 @@ export interface ProjectIdentity {
     projectId: string;
     /** Optional, only present if explicitly supplied at generation time. */
     displayName: string | undefined;
+    /**
+     * The ProcessModel ID this project was generated from. Null when the project was generated
+     * before the current backend session (the backend's modelIdByProjectId map is rebuilt at
+     * startup only for models seen in that session). Populated from the running-projects API
+     * response by extension.ts; not available on disk-discovered projects alone.
+     */
+    modelId: string | null;
     /** Set only when the properties file could not be parsed - see propertiesParser.ts. */
     parseError: string | undefined;
 }
@@ -69,6 +76,58 @@ export interface LaunchedProject {
     displayName: string | null;
 }
 
+/** Response from POST /api/v1/wb/transmute/generate-project. */
+export interface GeneratedProjectInfo {
+    projectId: string;
+    directory: string;
+    processKey: string;
+    displayName: string | null;
+}
+
+/** Summary of a saved process model from GET /api/v1/wb/transmute/model/summaries. */
+export interface ProcessModelSummary {
+    id: string;
+    name: string;
+    projectId: string | null;
+    projectDisplayName: string | null;
+    processKey: string | null;
+}
+
+// Mirrors backend ActivityLink.
+export interface ActivityLinkRecord {
+    originalActivityId: string;
+    twinActivityId: string;
+}
+
+// Mirrors backend TwinProcess.
+export interface TwinProcessRecord {
+    id: string;
+    modelId: string;
+    projectId: string;
+    status: string | null;
+    launchedAt: string | null;
+    activityLinks?: ActivityLinkRecord[];
+}
+
 export type WorkbenchResult<T> =
     | { ok: true; data: T }
     | { ok: false; status: number | undefined; message: string };
+
+// Mirrors backend AgentDecision DTO (POST /api/v1/wb/transmute/evolve).
+export interface AgentDecisionRecord {
+    agentType: string;
+    approved: boolean;
+    agentName: string | null;
+    reason: string | null;
+    riskFlagged?: boolean;
+    governanceDecision?: string | null;
+}
+
+// Mirrors backend AgentAvailabilityResult DTO (GET /api/v1/wb/transmute/agents).
+export interface ComponentCandidateRecord {
+    agentType: string;
+    agentName: string;
+    description: string;
+    capabilities: string[];
+    outputs?: Record<string, unknown>;
+}

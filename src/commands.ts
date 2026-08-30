@@ -4,7 +4,14 @@
 import * as vscode from "vscode";
 import { DiscoveredProject, RunStatus } from "./model";
 import { WorkbenchClient } from "./workbenchClient";
-import { ProjectItem } from "./explorerTreeProvider";
+import { ProjectItem, TwinActivityItem } from "./explorerTreeProvider";
+import {
+    AiDecisionProvider,
+    CatalogSemanticAiProvider,
+    OllamaAiDecisionProvider,
+    validateAiDecision,
+} from "./aiDecisionService";
+
 
 export interface CommandHost {
     getProjects(): DiscoveredProject[];
@@ -12,8 +19,9 @@ export interface CommandHost {
     setStatus(projectId: string, status: RunStatus): void;
     getPort(projectId: string): number | undefined;
     setPort(projectId: string, port: number | undefined): void;
-    refresh(): Promise<void>;
+    refresh(additionalRoot?: string): Promise<void>;
     client: WorkbenchClient;
+
     /**
      * Reentrancy guard for launch/stop, keyed by projectId. Found necessary by live testing, not
      * theorized in advance: two Launch clicks close together (a double-click, or two quick
@@ -33,13 +41,17 @@ export interface CommandHost {
 
 export function registerCommands(context: vscode.ExtensionContext, host: CommandHost): void {
     context.subscriptions.push(
+        vscode.commands.registerCommand("metaml.generate", (item?: any) => generate(host, item)),
         vscode.commands.registerCommand("metaml.launch", (item?: ProjectItem) => launch(host, item)),
         vscode.commands.registerCommand("metaml.openTargetPlatform", (item?: ProjectItem) => openTargetPlatform(host, item)),
         vscode.commands.registerCommand("metaml.stop", (item?: ProjectItem) => stop(host, item)),
         vscode.commands.registerCommand("metaml.refresh", () => host.refresh()),
-        vscode.commands.registerCommand("metaml.openFile", (filePath: string) => openFile(filePath))
+        vscode.commands.registerCommand("metaml.openFile", (filePath: string) => openFile(filePath)),
+        vscode.commands.registerCommand("metaml.evolveActivity", (item?: TwinActivityItem) => evolveActivity(host, item)),
+        vscode.commands.registerCommand("metaml.aiIntegrateActivity", (item?: TwinActivityItem) => aiIntegrateActivity(host, item))
     );
 }
+
 
 import { resolveTargetPlatformUrl } from "./fsTree";
 
@@ -193,6 +205,91 @@ async function stop(host: CommandHost, item: ProjectItem | undefined): Promise<v
     }
 }
 
+async function generate(host: CommandHost, item: any): Promise<void> {
+    let modelId: string | undefined;
+
+    if (item) {
+        if (typeof item === "string") {
+            modelId = item;
+        } else if (item.modelId) {
+            modelId = item.modelId;
+        } else if (item.project && item.project.identity) {
+            modelId = item.project.identity.projectId;
+        }
+    }
+
+    if (!modelId) {
+        // Invoked without a direct item target - query Workbench backend for saved model summaries.
+        const summariesResult = await host.client.listModelSummaries();
+        if (!summariesResult.ok) {
+            vscode.window.showErrorMessage(
+                `MetaML: could not reach Workbench backend to list saved models - ${summariesResult.message}`
+            );
+            return;
+        }
+
+        const summaries = summariesResult.data ?? [];
+        if (summaries.length === 0) {
+            vscode.window.showWarningMessage(
+                "No saved process models found in MetaML Workbench. Save a model in the Camunda Canvas first."
+            );
+            return;
+        }
+
+        if (summaries.length === 1) {
+            modelId = summaries[0].id;
+        } else {
+            const picked = await vscode.window.showQuickPick(
+                summaries.map((s) => ({
+                    label: s.name || s.processKey || "Untitled Model",
+                    description: s.projectDisplayName ? `${s.projectDisplayName} (${s.id})` : s.id,
+                    modelId: s.id,
+                })),
+                { placeHolder: "Select a saved MetaML process model to generate" }
+            );
+            if (!picked) return;
+            modelId = picked.modelId;
+        }
+    }
+
+    if (!modelId) return;
+
+    if (host.isBusy(modelId)) {
+        vscode.window.showInformationMessage(
+            `MetaML: generation or lifecycle operation already in progress for '${modelId}' - please wait.`
+        );
+        return;
+    }
+
+    host.setBusy(modelId, true);
+    let generatedDir: string | undefined;
+    try {
+        const result = await vscode.window.withProgress(
+            {
+                location: vscode.ProgressLocation.Notification,
+                title: `MetaML: Generating Target Platform for model '${modelId}'...`,
+                cancellable: false,
+            },
+            async () => {
+                return host.client.generateProject(modelId!);
+            }
+        );
+
+        if (result.ok) {
+            generatedDir = result.data.directory;
+            vscode.window.showInformationMessage(
+                `MetaML: generated Target Platform successfully ("${result.data.displayName || result.data.processKey || result.data.projectId}").`
+            );
+        } else {
+            vscode.window.showErrorMessage(`MetaML: failed to generate Target Platform - ${result.message}`);
+        }
+    } finally {
+        host.setBusy(modelId, false);
+        await host.refresh(generatedDir);
+    }
+
+}
+
 async function openFile(filePath: string): Promise<void> {
     const uri = vscode.Uri.file(filePath);
     try {
@@ -200,5 +297,173 @@ async function openFile(filePath: string): Promise<void> {
     } catch {
         const document = await vscode.workspace.openTextDocument(uri);
         await vscode.window.showTextDocument(document);
+    }
+}
+
+async function evolveActivity(host: CommandHost, item?: TwinActivityItem): Promise<void> {
+    if (!item) {
+        vscode.window.showWarningMessage("Please select a Twin Activity in the MetaML Explorer to integrate a component.");
+        return;
+    }
+
+    const { twinId, link } = item;
+    const activityId = link.originalActivityId;
+
+    const agentOptions = [
+        { label: "validator", description: "Default validator agent (schema & consistency validation)" },
+        { label: "credit-risk-assessor", description: "Credit risk assessor agent (evaluates transaction risk)" },
+        { label: "data-enricher", description: "Data enricher agent (enriches transaction context)" },
+        { label: "recommender", description: "Workflow action recommender agent" },
+        { label: "notifier", description: "External notification dispatch agent" },
+    ];
+
+    const picked = await vscode.window.showQuickPick(agentOptions, {
+        placeHolder: `Select an automation component / agent type for activity '${activityId}'`,
+    });
+
+    if (!picked) return;
+    const agentType = picked.label;
+
+    const result = await vscode.window.withProgress(
+        {
+            location: vscode.ProgressLocation.Notification,
+            title: `MetaML: Integrating component '${agentType}' into Twin activity '${activityId}'...`,
+            cancellable: false,
+        },
+        async () => {
+            return host.client.evolveActivity(twinId, activityId, agentType);
+        }
+    );
+
+    if (result.ok) {
+        const decision = result.data;
+        if (decision.approved) {
+            vscode.window.showInformationMessage(
+                `MetaML: Successfully integrated component '${decision.agentName || agentType}' into activity '${activityId}'.`
+            );
+        } else {
+            vscode.window.showWarningMessage(
+                `MetaML: Component integration for '${activityId}' not approved: ${decision.reason ?? "Unknown reason"}.`
+            );
+        }
+        await host.refresh();
+    } else {
+        vscode.window.showErrorMessage(`MetaML: Component integration failed - ${result.message}`);
+    }
+}
+
+async function aiIntegrateActivity(host: CommandHost, item?: TwinActivityItem): Promise<void> {
+    if (!item) {
+        vscode.window.showWarningMessage("Please select a Twin Activity in the MetaML Explorer to perform AI-driven integration.");
+        return;
+    }
+
+    const { twinId, link } = item;
+    const activityId = link.originalActivityId;
+
+    const userIntent = await vscode.window.showInputBox({
+        title: `AI-Driven Component Integration: Activity '${activityId}'`,
+        prompt: `Describe in natural language the capability or objective you want to integrate into this Twin Activity:`,
+        placeHolder: `e.g. "Assess customer credit risk for KYC validation" or "Enrich incoming payload with metadata"`,
+        ignoreFocusOut: true,
+    });
+
+    if (!userIntent || !userIntent.trim()) {
+        return;
+    }
+
+    const catalogResult = await host.client.listAgents();
+    if (!catalogResult.ok || !catalogResult.data || catalogResult.data.length === 0) {
+        vscode.window.showErrorMessage(
+            `MetaML AI: Failed to discover candidate components from running Node Manager: ${!catalogResult.ok ? catalogResult.message : "Empty agent catalog returned"}`
+        );
+        return;
+    }
+    const candidateCatalog = catalogResult.data;
+
+    const config = vscode.workspace.getConfiguration("metaml");
+    const aiProviderType = config.get<string>("aiProvider", "ollama");
+    const ollamaBaseUrl = config.get<string>("ollamaBaseUrl", "http://127.0.0.1:11434");
+    const ollamaModel = config.get<string>("ollamaModel", "qwen2.5:3b");
+
+    const aiProvider: AiDecisionProvider =
+        aiProviderType === "ollama"
+            ? new OllamaAiDecisionProvider({ baseUrl: ollamaBaseUrl, model: ollamaModel })
+            : new CatalogSemanticAiProvider();
+
+
+    let rawDecision;
+    try {
+        rawDecision = await vscode.window.withProgress(
+            {
+                location: vscode.ProgressLocation.Notification,
+                title: `MetaML AI (${aiProviderType === "ollama" ? ollamaModel : "semantic"}): Evaluating candidate components for '${activityId}'...`,
+                cancellable: false,
+            },
+            async () => {
+                return aiProvider.evaluate({
+                    activityId,
+                    userIntent: userIntent.trim(),
+                    candidateCatalog,
+                });
+            }
+        );
+    } catch (err: any) {
+        vscode.window.showErrorMessage(`MetaML AI: Model inference failed - ${err.message}`);
+        return;
+    }
+
+    const validation = validateAiDecision(rawDecision, candidateCatalog);
+    if (!validation.valid) {
+        vscode.window.showErrorMessage(`MetaML AI: Decision rejected by candidate validation: ${validation.error}`);
+        return;
+    }
+
+    const decision = validation.decision;
+
+    if (decision.status === "NO_SUITABLE_CANDIDATE") {
+        vscode.window.showWarningMessage(`MetaML AI: ${decision.reason}`);
+        return;
+    }
+
+    const recommendedComponent = decision.recommendedAgentType!;
+
+    // Human Confirmation Step
+    const choice = await vscode.window.showInformationMessage(
+        `AI Recommended Component: '${recommendedComponent}'\n\nReason: ${decision.reason}\n\nDo you want to integrate '${recommendedComponent}' into activity '${activityId}'?`,
+        { modal: true },
+        "Confirm & Integrate",
+        "Cancel"
+    );
+
+    if (choice !== "Confirm & Integrate") {
+        return;
+    }
+
+    const result = await vscode.window.withProgress(
+        {
+            location: vscode.ProgressLocation.Notification,
+            title: `MetaML: Integrating AI-recommended component '${recommendedComponent}'...`,
+            cancellable: false,
+        },
+        async () => {
+            return host.client.evolveActivity(twinId, activityId, recommendedComponent);
+        }
+    );
+
+    if (result.ok) {
+        const evolveResult = result.data;
+        if (evolveResult.approved) {
+            vscode.window.showInformationMessage(
+                `MetaML: Successfully integrated AI-recommended component '${evolveResult.agentName || recommendedComponent}' into activity '${activityId}'.`
+            );
+        } else {
+            vscode.window.showWarningMessage(
+                `MetaML: Component integration for '${activityId}' not approved by governance: ${evolveResult.reason ?? "Unknown reason"}.`
+            );
+        }
+        await host.refresh();
+    } else {
+        vscode.window.showErrorMessage(`MetaML: Integration request failed - ${result.message}`);
     }
 }

@@ -25,6 +25,11 @@
     },
     "commands": [
       {
+        "command": "metaml.generate",
+        "title": "MetaML: Generate Target Platform",
+        "icon": "$(gear)"
+      },
+      {
         "command": "metaml.launch",
         "title": "MetaML: Launch Target Platform",
         "icon": "$(play)"
@@ -47,17 +52,37 @@
       {
         "command": "metaml.openFile",
         "title": "MetaML: Open File"
+      },
+      {
+        "command": "metaml.evolveActivity",
+        "title": "MetaML: Integrate Component / Evolve Activity",
+        "icon": "$(zap)"
+      },
+      {
+        "command": "metaml.aiIntegrateActivity",
+        "title": "MetaML: AI Integrate Component (Natural Language)",
+        "icon": "$(sparkle)"
       }
     ],
     "menus": {
       "view/title": [
         {
+          "command": "metaml.generate",
+          "when": "view == metaml.explorer",
+          "group": "navigation@1"
+        },
+        {
           "command": "metaml.refresh",
           "when": "view == metaml.explorer",
-          "group": "navigation"
+          "group": "navigation@2"
         }
       ],
       "view/item/context": [
+        {
+          "command": "metaml.generate",
+          "when": "view == metaml.explorer && (viewItem == metaml.project.stopped || viewItem == metaml.project.unknown || viewItem == metaml.project || viewItem == metaml.model.ungenerated)",
+          "group": "inline@0"
+        },
         {
           "command": "metaml.launch",
           "when": "view == metaml.explorer && (viewItem == metaml.project.stopped || viewItem == metaml.project.unknown || viewItem == metaml.project)",
@@ -72,6 +97,16 @@
           "command": "metaml.stop",
           "when": "view == metaml.explorer && viewItem == metaml.project.running",
           "group": "inline@2"
+        },
+        {
+          "command": "metaml.aiIntegrateActivity",
+          "when": "view == metaml.explorer && viewItem == metaml.twinActivity",
+          "group": "inline@0"
+        },
+        {
+          "command": "metaml.evolveActivity",
+          "when": "view == metaml.explorer && viewItem == metaml.twinActivity",
+          "group": "inline@1"
         }
       ]
     },
@@ -87,6 +122,22 @@
           "type": "number",
           "default": 15,
           "description": "How often to poll the Workbench for running-project status. Set to 0 to disable polling."
+        },
+        "metaml.aiProvider": {
+          "type": "string",
+          "enum": ["ollama", "semantic"],
+          "default": "ollama",
+          "description": "AI provider used for natural language component recommendation ('ollama' for real local LLM, 'semantic' for offline semantic matching)."
+        },
+        "metaml.ollamaBaseUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:11434",
+          "description": "Base URL of the local Ollama instance."
+        },
+        "metaml.ollamaModel": {
+          "type": "string",
+          "default": "qwen2.5:3b",
+          "description": "Model tag to use in Ollama (default: qwen2.5:3b)."
         }
       }
     }

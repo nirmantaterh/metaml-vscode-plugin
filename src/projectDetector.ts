@@ -68,8 +68,10 @@ export function discoverProject(rootPath: string): DiscoveredProject {
 /** Convenience: discover every project found under any of the given workspace search roots. */
 export function discoverProjects(searchRoots: string[]): DiscoveredProject[] {
     const projectRoots = searchRoots.flatMap(findMetamlProjectRoots);
-    return projectRoots.map(discoverProject);
+    const uniqueRoots = Array.from(new Set(projectRoots));
+    return uniqueRoots.map(discoverProject);
 }
+
 
 function readIdentity(rootPath: string, sourceFile: string): ProjectIdentity {
     const directoryName = path.basename(rootPath);
@@ -83,6 +85,7 @@ function readIdentity(rootPath: string, sourceFile: string): ProjectIdentity {
             processKey: undefined,
             projectId: directoryName,
             displayName: undefined,
+            modelId: null,
             parseError: `Could not read ${METADATA_FILENAME}: ${(e as Error).message}`,
         };
     }
@@ -98,6 +101,7 @@ function readIdentity(rootPath: string, sourceFile: string): ProjectIdentity {
             // mirroring SpringBootProjectGenerator's own fallback logic.
             projectId: props.projectId && props.projectId.length > 0 ? props.projectId : directoryName,
             displayName: props.displayName,
+            modelId: null,
             parseError: undefined,
         };
     } catch (e) {
@@ -108,6 +112,7 @@ function readIdentity(rootPath: string, sourceFile: string): ProjectIdentity {
             processKey: undefined,
             projectId: directoryName,
             displayName: undefined,
+            modelId: null,
             parseError: message,
         };
     }

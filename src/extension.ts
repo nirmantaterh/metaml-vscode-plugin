@@ -3,6 +3,8 @@
 // and makes zero network calls until `activationEvents` (workspaceContains:**/.metaml-project.properties,
 // see package.json) has already confirmed a MetaML Target Platform is actually present.
 
+import * as fs from "fs";
+import * as path from "path";
 import * as vscode from "vscode";
 import { DiscoveredProject, RunStatus } from "./model";
 import { discoverProjects } from "./projectDetector";
@@ -15,7 +17,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const config = vscode.workspace.getConfiguration("metaml");
     const client = new WorkbenchClient(config.get<string>("workbenchBaseUrl", "http://127.0.0.1:8082"));
 
-    const treeProvider = new MetamlExplorerTreeProvider();
+    const treeProvider = new MetamlExplorerTreeProvider(client);
     const statusBar = new MetamlStatusBar();
     context.subscriptions.push(statusBar);
 
@@ -23,24 +25,61 @@ export function activate(context: vscode.ExtensionContext): void {
     const statusByProjectId = new Map<string, RunStatus>();
     const portByProjectId = new Map<string, number>();
     const busyProjectIds = new Set<string>();
+    const extraRoots = new Set<string>();
 
-    async function refresh(): Promise<void> {
-        const roots = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
-        projects = discoverProjects(roots);
+    async function refresh(additionalRoot?: string): Promise<void> {
+        if (additionalRoot) {
+            extraRoots.add(additionalRoot);
+            extraRoots.add(path.dirname(additionalRoot));
+        }
+
+        const workspaceRoots = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
+        const searchRoots = new Set<string>(workspaceRoots);
+
+        for (const extra of extraRoots) {
+            if (fs.existsSync(extra)) {
+                searchRoots.add(extra);
+            }
+        }
+
+        // Auto-discover generated-target-platforms relative to workspace folders
+        for (const wf of workspaceRoots) {
+            let curr = wf;
+            for (let i = 0; i < 5; i++) {
+                if (path.basename(curr) === "generated-target-platforms") {
+                    searchRoots.add(curr);
+                }
+                const candidate = path.join(curr, "generated-target-platforms");
+                if (fs.existsSync(candidate)) {
+                    searchRoots.add(candidate);
+                }
+                const parent = path.dirname(curr);
+                if (!parent || parent === curr) break;
+                curr = parent;
+            }
+        }
+
+
+        projects = discoverProjects(Array.from(searchRoots));
 
         // One running-projects call per refresh, not one per project, per the plan's "keep it
         // simple" status model - membership in this single list is the whole status contract.
         const runningResult = await client.getRunningProjects();
         if (runningResult.ok) {
-            const runningMap = new Map(runningResult.data.map((p) => [p.projectId, p.port]));
+            const runningMap = new Map(runningResult.data.map((p) => [p.projectId, p]));
             for (const project of projects) {
-                const port = runningMap.get(project.identity.projectId);
-                if (port !== undefined) {
+                const running = runningMap.get(project.identity.projectId);
+                if (running !== undefined) {
                     statusByProjectId.set(project.identity.projectId, "running");
-                    portByProjectId.set(project.identity.projectId, port);
+                    portByProjectId.set(project.identity.projectId, running.port);
+                    // Propagate modelId from the backend's runtime state. The backend's
+                    // modelIdByProjectId is populated at launch time and cleared on restart;
+                    // null here means "launched before the current backend session".
+                    project.identity.modelId = running.modelId;
                 } else {
                     statusByProjectId.set(project.identity.projectId, "stopped");
                     portByProjectId.delete(project.identity.projectId);
+                    project.identity.modelId = null;
                 }
             }
             treeProvider.update(projects, statusByProjectId, portByProjectId);
@@ -56,6 +95,7 @@ export function activate(context: vscode.ExtensionContext): void {
             statusBar.update(projects, statusByProjectId, true);
         }
     }
+
 
     const commandHost: CommandHost = {
         getProjects: () => projects,

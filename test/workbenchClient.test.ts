@@ -88,3 +88,240 @@ test("getRunningProjects: 200 with empty array is ok, not an error", async () =>
         assert.deepEqual(result.data, []);
     }
 });
+
+test("generateProject: 200 returns GeneratedProjectInfo", async () => {
+    mockFetchOnce(200, {
+        message: "Success!",
+        data: { projectId: "gp-100", directory: "C:/tmp/gp-100", processKey: "wireTransfer", displayName: "Wire Transfer" },
+    });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.generateProject("m-1");
+    assert.equal(result.ok, true);
+    if (result.ok) {
+        assert.equal(result.data.projectId, "gp-100");
+        assert.equal(result.data.processKey, "wireTransfer");
+    }
+});
+
+test("generateProject: 404 surfaces not found error", async () => {
+    mockFetchOnce(404, { message: "Process model not found: m-invalid", data: null });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.generateProject("m-invalid");
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+        assert.equal(result.status, 404);
+        assert.match(result.message, /not found/);
+    }
+});
+
+test("listModelSummaries: 200 returns list of process model summaries", async () => {
+    mockFetchOnce(200, {
+        message: "Success!",
+        data: [{ id: "m-1", name: "Wire Transfer", projectId: "gp-1", projectDisplayName: "Suits", processKey: "wireTransfer" }],
+    });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.listModelSummaries();
+    assert.equal(result.ok, true);
+    if (result.ok) {
+        assert.equal(result.data.length, 1);
+        assert.equal(result.data[0].id, "m-1");
+    }
+});
+
+test("getTwinProcesses: 200 returns multiple TwinProcessRecords for the model", async () => {
+    const twinA = { id: "twin-uuid-a", modelId: "model-x", projectId: "default", status: "RUNNING", launchedAt: "2026-08-29T00:00:00Z" };
+    const twinB = { id: "twin-uuid-b", modelId: "model-x", projectId: "default", status: "RUNNING", launchedAt: "2026-08-29T00:01:00Z" };
+    mockFetchOnce(200, { message: "Success!", data: [twinA, twinB] });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.getTwinProcesses("model-x");
+    assert.equal(result.ok, true);
+    if (result.ok) {
+        assert.equal(result.data.length, 2);
+        assert.equal(result.data[0].id, "twin-uuid-a");
+        assert.equal(result.data[1].id, "twin-uuid-b");
+        assert.equal(result.data[0].modelId, "model-x");
+    }
+});
+
+test("getTwinProcesses: 200 with empty array is ok for a model with no Twins", async () => {
+    mockFetchOnce(200, { message: "Success!", data: [] });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.getTwinProcesses("model-no-twins");
+    assert.equal(result.ok, true);
+    if (result.ok) {
+        assert.deepEqual(result.data, []);
+    }
+});
+
+test("getTwinProcesses: network failure returns ok:false with undefined status", async () => {
+    mockFetchReject("ECONNREFUSED");
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.getTwinProcesses("model-x");
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+        assert.equal(result.status, undefined);
+        assert.match(result.message, /Could not reach the Workbench/);
+    }
+});
+
+test("getTwinProcesses: 400 for blank modelId surfaces status 400", async () => {
+    mockFetchOnce(400, { message: "modelId must not be blank", data: null });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.getTwinProcesses("");
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+        assert.equal(result.status, 400);
+        assert.match(result.message, /modelId must not be blank/);
+    }
+});
+
+test("getTwinProcesses: preserves empty activityLinks array", async () => {
+    const twin = {
+        id: "twin-empty-links",
+        modelId: "model-1",
+        projectId: "default",
+        status: "RUNNING",
+        launchedAt: "2026-08-29T00:00:00Z",
+        activityLinks: [],
+    };
+    mockFetchOnce(200, { message: "Success!", data: [twin] });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.getTwinProcesses("model-1");
+    assert.equal(result.ok, true);
+    if (result.ok) {
+        assert.equal(result.data.length, 1);
+        assert.deepEqual(result.data[0].activityLinks, []);
+    }
+});
+
+test("getTwinProcesses: preserves multiple populated activityLinks including remapped IDs", async () => {
+    const twin = {
+        id: "twin-populated",
+        modelId: "model-1",
+        projectId: "default",
+        status: "RUNNING",
+        launchedAt: "2026-08-29T00:00:00Z",
+        activityLinks: [
+            { originalActivityId: "Task_KYC", twinActivityId: "Task_KYC" },
+            { originalActivityId: "Task_Credit", twinActivityId: "Task_Credit_Custom" },
+        ],
+    };
+    mockFetchOnce(200, { message: "Success!", data: [twin] });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.getTwinProcesses("model-1");
+    assert.equal(result.ok, true);
+    if (result.ok) {
+        assert.equal(result.data.length, 1);
+        const links = result.data[0].activityLinks;
+        assert.ok(links);
+        assert.equal(links.length, 2);
+        assert.equal(links[0].originalActivityId, "Task_KYC");
+        assert.equal(links[0].twinActivityId, "Task_KYC");
+        assert.equal(links[1].originalActivityId, "Task_Credit");
+        assert.equal(links[1].twinActivityId, "Task_Credit_Custom");
+    }
+});
+
+test("evolveActivity: 200 approved returns AgentDecisionRecord with agentName", async () => {
+    const decision = {
+        agentType: "validator",
+        approved: true,
+        agentName: "validator-agent-01",
+        reason: "Agent registered in node manager catalog",
+        riskFlagged: false,
+        governanceDecision: null,
+    };
+    mockFetchOnce(200, { message: "Success!", data: decision });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.evolveActivity("twin-1", "Task_KYC", "validator");
+    assert.equal(result.ok, true);
+    if (result.ok) {
+        assert.equal(result.data.agentType, "validator");
+        assert.equal(result.data.approved, true);
+        assert.equal(result.data.agentName, "validator-agent-01");
+        assert.equal(result.data.riskFlagged, false);
+    }
+});
+
+test("evolveActivity: 200 not approved surfaces approved:false and reason", async () => {
+    const decision = {
+        agentType: "credit-risk-assessor",
+        approved: false,
+        agentName: null,
+        reason: "Activity not yet reached in the original process instance",
+        riskFlagged: false,
+        governanceDecision: null,
+    };
+    mockFetchOnce(200, { message: "Success!", data: decision });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.evolveActivity("twin-1", "Task_AML", "credit-risk-assessor");
+    assert.equal(result.ok, true);
+    if (result.ok) {
+        assert.equal(result.data.agentType, "credit-risk-assessor");
+        assert.equal(result.data.approved, false);
+        assert.equal(result.data.agentName, null);
+        assert.match(result.data.reason ?? "", /not yet reached/);
+    }
+});
+
+test("evolveActivity: 400 surfaces error status and message", async () => {
+    mockFetchOnce(400, { message: "activityId must not be blank", data: null });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.evolveActivity("twin-1", "", "validator");
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+        assert.equal(result.status, 400);
+        assert.match(result.message, /activityId must not be blank/);
+    }
+});
+
+test("evolveActivity: network failure returns ok:false with undefined status", async () => {
+    mockFetchReject("ECONNREFUSED");
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.evolveActivity("twin-1", "Task_KYC", "validator");
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+        assert.equal(result.status, undefined);
+        assert.match(result.message, /Could not reach the Workbench/);
+    }
+});
+
+test("listAgents: 200 returns candidate agent list", async () => {
+    const mockAgents = [
+        {
+            agentType: "credit-risk-assessor",
+            agentName: "credit-risk-agent-01",
+            description: "Credit risk assessor agent",
+            capabilities: ["risk assessment", "credit check"],
+            outputs: { riskFlagged: true },
+        },
+        {
+            agentType: "validator",
+            agentName: "validator-agent-01",
+            description: "Validator agent",
+            capabilities: ["validation"],
+            outputs: {},
+        },
+    ];
+    mockFetchOnce(200, { message: "Success!", data: mockAgents });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.listAgents();
+    assert.equal(result.ok, true);
+    if (result.ok) {
+        assert.equal(result.data.length, 2);
+        assert.equal(result.data[0].agentType, "credit-risk-assessor");
+        assert.equal(result.data[0].agentName, "credit-risk-agent-01");
+        assert.deepEqual(result.data[0].capabilities, ["risk assessment", "credit check"]);
+    }
+});
+
+test("listAgents: 503 node manager unavailable surfaces error", async () => {
+    mockFetchOnce(503, { message: "Could not reach node manager", data: null });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.listAgents();
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+        assert.equal(result.status, 503);
+        assert.match(result.message, /Could not reach node manager/);
+    }
+});

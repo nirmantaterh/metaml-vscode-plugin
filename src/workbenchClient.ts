@@ -15,13 +15,19 @@
 // template, so a real generated project has no such endpoint. Running/Stopped status is derived
 // entirely from running-projects membership - see explorerTreeProvider.ts / commands.ts.
 
-import { LaunchedProject, WorkbenchResult } from "./model";
+import { AgentDecisionRecord, ComponentCandidateRecord, GeneratedProjectInfo, LaunchedProject, ProcessModelSummary, TwinProcessRecord, WorkbenchResult } from "./model";
 
 const PATHS = {
+    generate: "/api/v1/wb/transmute/generate-project",
     launch: "/api/v1/wb/transmute/launch-project",
     stop: "/api/v1/wb/transmute/stop-project",
     running: "/api/v1/wb/transmute/running-projects",
+    summaries: "/api/v1/wb/transmute/model/summaries",
+    twins: "/api/v1/wb/transmute/twins",
+    evolve: "/api/v1/wb/transmute/evolve",
+    agents: "/api/v1/wb/transmute/agents",
 } as const;
+
 
 interface ApiResponseEnvelope<T> {
     message: string;
@@ -30,6 +36,10 @@ interface ApiResponseEnvelope<T> {
 
 export class WorkbenchClient {
     constructor(private readonly baseUrl: string) {}
+
+    async generateProject(modelId: string): Promise<WorkbenchResult<GeneratedProjectInfo>> {
+        return this.postJson<GeneratedProjectInfo>(PATHS.generate, { modelId });
+    }
 
     async launchProject(projectId: string): Promise<WorkbenchResult<LaunchedProject>> {
         return this.postJson<LaunchedProject>(PATHS.launch, { projectId });
@@ -47,6 +57,36 @@ export class WorkbenchClient {
     async getRunningProjects(): Promise<WorkbenchResult<LaunchedProject[]>> {
         return this.getJson<LaunchedProject[]>(PATHS.running);
     }
+
+    async listModelSummaries(): Promise<WorkbenchResult<ProcessModelSummary[]>> {
+        return this.getJson<ProcessModelSummary[]>(PATHS.summaries);
+    }
+
+    // GET /api/v1/wb/transmute/twins?modelId=<modelId> - returns all twins for the model, empty array when none exist.
+    async getTwinProcesses(modelId: string): Promise<WorkbenchResult<TwinProcessRecord[]>> {
+        const encoded = encodeURIComponent(modelId);
+        return this.getJson<TwinProcessRecord[]>(`${PATHS.twins}?modelId=${encoded}`);
+    }
+
+    // POST /api/v1/wb/transmute/evolve - binds agentType to twin activity after governance check.
+    async evolveActivity(
+        twinProcessId: string,
+        activityId: string,
+        agentType: string
+    ): Promise<WorkbenchResult<AgentDecisionRecord>> {
+        return this.postJson<AgentDecisionRecord>(PATHS.evolve, {
+            twinProcessId,
+            activityId,
+            agentType,
+        });
+    }
+
+    // GET /api/v1/wb/transmute/agents - queries candidate catalog from Node Manager.
+    async listAgents(): Promise<WorkbenchResult<ComponentCandidateRecord[]>> {
+        return this.getJson<ComponentCandidateRecord[]>(PATHS.agents);
+    }
+
+
 
     private async postJson<T>(pathSuffix: string, body: unknown): Promise<WorkbenchResult<T>> {
         try {

@@ -279,3 +279,17 @@ test("contextValue formats match state-aware when-clauses in package.json", () =
     assert.equal(stoppedContext, "metaml.project.stopped");
     assert.equal(unknownContext, "metaml.project.unknown");
 });
+
+// 16. Directory expansion performance & non-recursive immediate child listing
+test("listDirectoryEntries reads only immediate children non-recursively in <50ms", () => {
+    const root = path.join(FIXTURES, "redcollar");
+    const t0 = performance.now();
+    const entries = listDirectoryEntries(root);
+    const duration = performance.now() - t0;
+
+    assert.ok(duration < 50, `listDirectoryEntries took too long: ${duration}ms`);
+    // Ensure only top-level items are returned (e.g. src, .metaml-project.properties)
+    const entryNames = entries.map((e) => e.name);
+    assert.ok(entryNames.includes("src"));
+    assert.ok(!entryNames.includes("CuttingWorker.java")); // Deep descendant must NOT be returned in top-level listing
+});
