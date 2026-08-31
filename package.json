@@ -117,6 +117,21 @@
           "command": "metaml.bridgeActivity",
           "when": "view == metaml.explorer && viewItem == metaml.twinActivity",
           "group": "inline@2"
+        },
+        {
+          "command": "metaml.aiIntegrateActivity",
+          "when": "view == metaml.explorer && viewItem == metaml.twinActivity",
+          "group": "7_metaml@0"
+        },
+        {
+          "command": "metaml.evolveActivity",
+          "when": "view == metaml.explorer && viewItem == metaml.twinActivity",
+          "group": "7_metaml@1"
+        },
+        {
+          "command": "metaml.bridgeActivity",
+          "when": "view == metaml.explorer && viewItem == metaml.twinActivity",
+          "group": "7_metaml@2"
         }
       ]
     },

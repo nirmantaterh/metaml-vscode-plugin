@@ -8,6 +8,8 @@ import * as vscode from "vscode";
 import { DiscoveredProject, RunStatus, TwinProcessRecord, ActivityLinkRecord } from "./model";
 import { WorkbenchClient } from "./workbenchClient";
 import { listDirectoryEntries, FsEntry } from "./fsTree";
+import { twinProcessListsEqual, sortTwinProcesses } from "./twinDiff";
+import { projectSnapshotsEqual } from "./projectDiff";
 
 export { listDirectoryEntries, FsEntry };
 
@@ -139,7 +141,7 @@ export class TwinActivityItem extends vscode.TreeItem {
 
 
 export class MetamlExplorerTreeProvider implements vscode.TreeDataProvider<MetamlTreeItem> {
-    private readonly onDidChangeTreeDataEmitter = new vscode.EventEmitter<void>();
+    private readonly onDidChangeTreeDataEmitter = new vscode.EventEmitter<MetamlTreeItem | undefined | void>();
     readonly onDidChangeTreeData = this.onDidChangeTreeDataEmitter.event;
 
     private projects: DiscoveredProject[] = [];
@@ -156,12 +158,34 @@ export class MetamlExplorerTreeProvider implements vscode.TreeDataProvider<Metam
         statusByProjectId: Map<string, RunStatus>,
         portByProjectId: Map<string, number> = new Map()
     ): void {
+        // extension.ts calls this on every poll tick (default every 15s) regardless of whether
+        // anything actually changed. Firing a full-tree refresh (fire() with no element) every
+        // single tick tells VS Code to re-request the root and every currently-expanded node -
+        // and reproducibly, live, that is enough on its own to reorder/reshuffle already-rendered
+        // rows out from under a user mid-interaction (e.g. about to reach a context menu on a
+        // Twin Activity row), even when the underlying project/status/port data is unchanged.
+        // Comparing against the last snapshot and only firing on a real difference removes that
+        // needless churn without weakening freshness: a real change still fires immediately, and
+        // an actual file change is separately and immediately handled by extension.ts's
+        // filesystem watchers, not by this poll path at all.
+        const changed = !projectSnapshotsEqual(
+            { projects: this.projects, statusByProjectId: this.statusByProjectId, portByProjectId: this.portByProjectId },
+            { projects, statusByProjectId, portByProjectId }
+        );
         this.projects = projects;
         this.statusByProjectId = statusByProjectId;
         this.portByProjectId = portByProjectId;
-        // Clear twin cache so Refresh fetches fresh data.
-        this.twinsByModelId.clear();
-        this.onDidChangeTreeDataEmitter.fire();
+        // Deliberately NOT clearing twinsByModelId here (even when something else changed).
+        // Clearing the cache unconditionally used to force every already-expanded "Twin
+        // Processes" section back through its "Loading Twin Processes…" placeholder state on
+        // every refresh, destroying and rebuilding the real TwinProcessItem/TwinActivityItem
+        // rows underneath whatever the user was doing with them, even when the twin data itself
+        // hadn't changed. Twin data is refreshed separately, in the background, from
+        // getChildren() below, and only replaces what's rendered when it has genuinely changed -
+        // see twinProcessListsEqual.
+        if (changed) {
+            this.onDidChangeTreeDataEmitter.fire();
+        }
     }
 
     getTreeItem(element: MetamlTreeItem): vscode.TreeItem {
@@ -211,8 +235,29 @@ export class MetamlExplorerTreeProvider implements vscode.TreeDataProvider<Metam
         }
 
         if (element instanceof TwinsSectionItem) {
-            // Check the cache first; if not yet fetched, fetch now and re-fire.
             const cached = this.twinsByModelId.get(element.modelId);
+
+            // Always kick off a background refresh so genuinely new/changed twin data (a new
+            // launch, a status change, a newly-connected activity) is eventually picked up - but
+            // never tear down already-rendered rows to do it. Only replace the cache, and only
+            // fire a refresh, when the fetched data actually differs from what's cached; and even
+            // then, fire it scoped to this specific TwinsSectionItem element (not the whole tree)
+            // so nothing outside "Twin Processes" is touched. This is what keeps an already
+            // expanded, already-rendered Twin Activity row (e.g. Task_KYC) stable and actionable
+            // while a poll-driven refresh happens in the background underneath it.
+            this.client.getTwinProcesses(element.modelId).then((result) => {
+                const fresh = result.ok ? sortTwinProcesses(result.data) : [];
+                if (!result.ok && cached !== undefined) {
+                    // A transient fetch failure should not blow away already-known-good data.
+                    return;
+                }
+                if (twinProcessListsEqual(cached, fresh)) {
+                    return;
+                }
+                this.twinsByModelId.set(element.modelId, fresh);
+                this.onDidChangeTreeDataEmitter.fire(element);
+            });
+
             if (cached !== undefined) {
                 if (cached.length === 0) {
                     return [new MessageItem("No Twin Processes found", "info")];
@@ -220,18 +265,7 @@ export class MetamlExplorerTreeProvider implements vscode.TreeDataProvider<Metam
                 return cached.map((t) => new TwinProcessItem(t));
             }
 
-            // Fetch from the backend asynchronously, then re-render.
-            this.client.getTwinProcesses(element.modelId).then((result) => {
-                if (result.ok) {
-                    this.twinsByModelId.set(element.modelId, result.data);
-                } else {
-                    // Store empty so we don't loop; the error message node will show.
-                    this.twinsByModelId.set(element.modelId, []);
-                }
-                this.onDidChangeTreeDataEmitter.fire();
-            });
-
-            // While fetching, show a loading placeholder.
+            // Only the very first expand (nothing cached yet) shows the loading placeholder.
             return [new MessageItem("Loading Twin Processes…", "loading~spin")];
         }
 
