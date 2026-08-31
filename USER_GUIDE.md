@@ -1,5 +1,11 @@
 # MetaML Workbench Explorer — Operator Guide
 
+> **Note:** this guide predates AI-driven Twin activity evolution and its "nothing else exists"
+> feature table (§2) is no longer accurate - the extension now also does Twin/Twin-activity
+> discovery and AI-driven component evolution with governance, bridging, and execution-output
+> observation. See [README.md](README.md#ai-driven-twin-activity-evolution) for that workflow.
+> Everything else below (install, build, Explorer/Launch/Stop) is still accurate.
+
 Every command and path in this guide was run against the actual repositories during this pass. Where something could not be verified, it says `NOT VERIFIED` rather than guessing.
 
 **Scope note** (carried from `README.md`): this extension is Task 6 of the MetaML class task list — not one of Team 3's assigned tasks (Team 1, primary; Task 2, partial; Task 3 are). Keep that framing in any demo.

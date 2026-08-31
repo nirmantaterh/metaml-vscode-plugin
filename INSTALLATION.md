@@ -1,5 +1,10 @@
 # MetaML VS Code Plugin: Installation and Run Instructions
 
+> **Note:** this guide predates AI-driven Twin activity evolution (Twin discovery, natural-language
+> component evolution, governance, bridge, execution output). It still correctly covers
+> install/build and the Target Platform Explorer/Launch/Stop lifecycle. For the AI-evolution
+> workflow, see [README.md](README.md#ai-driven-twin-activity-evolution).
+
 ## 1. Prerequisites
 
 You need:
