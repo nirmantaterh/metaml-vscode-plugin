@@ -96,3 +96,16 @@ npm run test:unit    # tsc (test config) + node --test, against the fixtures in 
 
 Press F5 in VS Code (with this folder open) to launch an Extension Development Host and open a
 generated Target Platform project directory in it.
+
+## More guides
+
+This README covers what the extension does and how to develop it. For everything else:
+
+- [INSTALLATION.md](INSTALLATION.md) — cross-platform install/build/package steps for end users.
+- [LOCAL_RUN_GUIDE.md](LOCAL_RUN_GUIDE.md) — the same ground, Windows-oriented, with troubleshooting.
+- [USER_GUIDE.md](USER_GUIDE.md) — full operator reference for the Target Platform lifecycle
+  (Explorer tree, Launch/Stop, Open Target Platform).
+
+All three predate AI-driven Twin activity evolution and say so at the top; this README's
+[AI-Driven Twin Activity Evolution](#ai-driven-twin-activity-evolution) section above is current
+for that workflow.

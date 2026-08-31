@@ -4,3 +4,9 @@ out-test/
 *.vsix
 .vscode-test/
 ~$*
+
+# ad-hoc verification/exploration scripts, not part of the shipped product
+scratch/
+
+# .vscode/ is intentionally tracked (launch.json + tasks.json make README's "Press F5" workflow
+# work for a new contributor); .vscodeignore separately keeps it out of the packaged VSIX
