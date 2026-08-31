@@ -325,3 +325,221 @@ test("listAgents: 503 node manager unavailable surfaces error", async () => {
         assert.match(result.message, /Could not reach node manager/);
     }
 });
+
+// Captures the request fetch() was actually called with, in addition to returning a mocked
+// response - used below to assert bridgeActivity() constructs the right URL/method/path
+// variables rather than just trusting postJson's already-tested envelope handling.
+function mockFetchCapture(status: number, body: unknown): { url?: string; init?: RequestInit } {
+    const captured: { url?: string; init?: RequestInit } = {};
+    (global as any).fetch = async (url: string, init?: RequestInit) => {
+        captured.url = url;
+        captured.init = init;
+        return {
+            ok: status >= 200 && status < 300,
+            status,
+            json: async () => body,
+        } as unknown as Response;
+    };
+    return captured;
+}
+
+test("bridgeActivity: 200 approved returns AgentDecisionRecord with agentName", async () => {
+    const decision = {
+        agentType: "validator",
+        approved: true,
+        agentName: "validator-agent-01",
+        reason: "Agent registered in node manager catalog",
+        riskFlagged: false,
+        governanceDecision: null,
+    };
+    mockFetchOnce(200, { message: "Success!", data: decision });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.bridgeActivity("twin-1", "Task_KYC");
+    assert.equal(result.ok, true);
+    if (result.ok) {
+        assert.equal(result.data.approved, true);
+        assert.equal(result.data.agentName, "validator-agent-01");
+    }
+});
+
+test("bridgeActivity: 200 'already forwarded' surfaces approved:false with that exact reason", async () => {
+    // The expected outcome of the intended "Evolve, then Bridge" flow: bridgeOnce() finds this
+    // visit already evolved and declines to re-evolve it, but WorkbenchServiceImpl still attempts
+    // to advance the twin. The client must pass this reason through unchanged so commands.ts can
+    // distinguish it from a genuine skip.
+    const decision = {
+        agentType: "credit-risk-assessor",
+        approved: false,
+        agentName: null,
+        reason: "Activity event already forwarded to twin",
+        riskFlagged: false,
+        governanceDecision: null,
+    };
+    mockFetchOnce(200, { message: "Success!", data: decision });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.bridgeActivity("twin-1", "Task_Credit");
+    assert.equal(result.ok, true);
+    if (result.ok) {
+        assert.equal(result.data.approved, false);
+        assert.equal(result.data.reason, "Activity event already forwarded to twin");
+    }
+});
+
+test("bridgeActivity: 400 surfaces error status and message (malformed/missing activity)", async () => {
+    mockFetchOnce(400, { message: "activityId must not be blank", data: null });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.bridgeActivity("twin-1", "");
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+        assert.equal(result.status, 400);
+        assert.match(result.message, /activityId must not be blank/);
+    }
+});
+
+test("bridgeActivity: 404 (unknown twin) surfaces status and message", async () => {
+    mockFetchOnce(404, { message: "No twin process found for id twin-missing", data: null });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.bridgeActivity("twin-missing", "Task_KYC");
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+        assert.equal(result.status, 404);
+        assert.match(result.message, /No twin process found/);
+    }
+});
+
+test("bridgeActivity: network failure returns ok:false with undefined status", async () => {
+    mockFetchReject("ECONNREFUSED");
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.bridgeActivity("twin-1", "Task_KYC");
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+        assert.equal(result.status, undefined);
+        assert.match(result.message, /Could not reach the Workbench/);
+    }
+});
+
+test("bridgeActivity: POSTs to /bridge/{twinId}/{activityId} with both ids path-encoded, no meaningful body", async () => {
+    const captured = mockFetchCapture(200, {
+        message: "Success!",
+        data: { agentType: "validator", approved: true, agentName: "validator-agent-01", reason: "ok" },
+    });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    await client.bridgeActivity("twin 1/with space", "Task_KYC");
+    assert.equal(
+        captured.url,
+        "http://127.0.0.1:8082/api/v1/wb/transmute/bridge/twin%201%2Fwith%20space/Task_KYC"
+    );
+    assert.equal(captured.init?.method, "POST");
+});
+
+test("getActivityExecutionState: 200 EXECUTED returns real component output, not a fixed schema", async () => {
+    const state = {
+        activityId: "Task_KYC",
+        twinActivityId: "Task_KYC",
+        agentName: "credit-risk-agent-01",
+        status: "EXECUTED",
+        summary: "CreditRiskAssessorExecutor executed for Task_KYC: riskScore=85, riskFlagged=true",
+        output: {
+            riskScore: 85,
+            riskFlagged: true,
+            riskThreshold: 50,
+            assessmentReason: "Baseline financial risk assessment for unparameterized transaction context",
+            executor: "CreditRiskAssessorExecutor",
+            assessedAt: "2026-08-30T23:00:09Z",
+        },
+    };
+    mockFetchOnce(200, { message: "Success!", data: state });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.getActivityExecutionState("twin-1", "Task_KYC");
+    assert.equal(result.ok, true);
+    if (result.ok) {
+        assert.equal(result.data.status, "EXECUTED");
+        assert.equal(result.data.output.riskScore, 85);
+        assert.equal(result.data.output.riskFlagged, true);
+        assert.equal(result.data.output.executor, "CreditRiskAssessorExecutor");
+        // A different component's output shape must pass through unchanged too - no fixed schema.
+        assert.equal(result.data.output.riskThreshold, 50);
+    }
+});
+
+test("getActivityExecutionState: 200 BOUND (no output yet) returns an empty output map, not null/undefined", async () => {
+    const state = {
+        activityId: "Task_Credit",
+        twinActivityId: "Task_Credit",
+        agentName: "credit-risk-agent-01",
+        status: "BOUND",
+        summary: null,
+        output: {},
+    };
+    mockFetchOnce(200, { message: "Success!", data: state });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.getActivityExecutionState("twin-1", "Task_Credit");
+    assert.equal(result.ok, true);
+    if (result.ok) {
+        assert.equal(result.data.status, "BOUND");
+        assert.equal(result.data.summary, null);
+        assert.deepEqual(result.data.output, {});
+    }
+});
+
+test("getActivityExecutionState: 404 unknown twin or activity surfaces status and message", async () => {
+    mockFetchOnce(404, { message: "Twin process not found: twin-missing", data: null });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.getActivityExecutionState("twin-missing", "Task_KYC");
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+        assert.equal(result.status, 404);
+        assert.match(result.message, /Twin process not found/);
+    }
+});
+
+test("getActivityExecutionState: 500 backend error surfaces status and message", async () => {
+    mockFetchOnce(500, { message: "Unexpected error reading execution state", data: null });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.getActivityExecutionState("twin-1", "Task_KYC");
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+        assert.equal(result.status, 500);
+        assert.match(result.message, /Unexpected error/);
+    }
+});
+
+test("getActivityExecutionState: malformed/partial data shape still passes through without throwing", async () => {
+    // No client-side schema validation exists for any DTO in this codebase (see evolveActivity,
+    // listAgents, etc.) - this documents that getActivityExecutionState is consistent with that,
+    // not a regression: an unexpected shape is surfaced as-is to the caller, never crashes here.
+    mockFetchOnce(200, { message: "Success!", data: { activityId: "Task_KYC" } });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.getActivityExecutionState("twin-1", "Task_KYC");
+    assert.equal(result.ok, true);
+    if (result.ok) {
+        assert.equal(result.data.activityId, "Task_KYC");
+        assert.equal((result.data as any).status, undefined);
+        assert.equal((result.data as any).output, undefined);
+    }
+});
+
+test("getActivityExecutionState: network failure returns ok:false with undefined status", async () => {
+    mockFetchReject("ECONNREFUSED");
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.getActivityExecutionState("twin-1", "Task_KYC");
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+        assert.equal(result.status, undefined);
+        assert.match(result.message, /Could not reach the Workbench/);
+    }
+});
+
+test("getActivityExecutionState: GETs /twin/{twinId}/activity/{activityId}/execution with both ids path-encoded", async () => {
+    const captured = mockFetchCapture(200, {
+        message: "Success!",
+        data: { activityId: "Task_KYC", twinActivityId: "Task_KYC", agentName: null, status: "NOT_STARTED", summary: null, output: {} },
+    });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    await client.getActivityExecutionState("twin 1/with space", "Task_KYC");
+    assert.equal(
+        captured.url,
+        "http://127.0.0.1:8082/api/v1/wb/transmute/twin/twin%201%2Fwith%20space/activity/Task_KYC/execution"
+    );
+    assert.equal(captured.init?.method, "GET");
+});

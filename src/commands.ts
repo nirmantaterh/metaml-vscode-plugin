@@ -2,7 +2,7 @@
 // success/failure UX for each REST outcome traced against the real Workbench contract.
 
 import * as vscode from "vscode";
-import { DiscoveredProject, RunStatus } from "./model";
+import { AgentDecisionRecord, DiscoveredProject, RunStatus, TwinActivityExecutionStateRecord, WorkbenchResult } from "./model";
 import { WorkbenchClient } from "./workbenchClient";
 import { ProjectItem, TwinActivityItem } from "./explorerTreeProvider";
 import {
@@ -48,7 +48,8 @@ export function registerCommands(context: vscode.ExtensionContext, host: Command
         vscode.commands.registerCommand("metaml.refresh", () => host.refresh()),
         vscode.commands.registerCommand("metaml.openFile", (filePath: string) => openFile(filePath)),
         vscode.commands.registerCommand("metaml.evolveActivity", (item?: TwinActivityItem) => evolveActivity(host, item)),
-        vscode.commands.registerCommand("metaml.aiIntegrateActivity", (item?: TwinActivityItem) => aiIntegrateActivity(host, item))
+        vscode.commands.registerCommand("metaml.aiIntegrateActivity", (item?: TwinActivityItem) => aiIntegrateActivity(host, item)),
+        vscode.commands.registerCommand("metaml.bridgeActivity", (item?: TwinActivityItem) => bridgeActivity(host, item))
     );
 }
 
@@ -465,5 +466,175 @@ async function aiIntegrateActivity(host: CommandHost, item?: TwinActivityItem): 
         await host.refresh();
     } else {
         vscode.window.showErrorMessage(`MetaML: Integration request failed - ${result.message}`);
+    }
+}
+
+// The reason string bridgeOnce() returns when this activity was already evolved (by a prior
+// Evolve / AI Integrate call) for the current visit. WorkbenchServiceImpl#bridgeAndAdvance still
+// attempts to advance the twin toward automation in this case - it is the expected outcome of the
+// intended "integrate, then bridge" flow, not a failure - so it must be distinguished from every
+// other skip reason (not connected, not yet reached, already in flight), which mean nothing was
+// attempted at all. Must match WorkbenchServiceImpl#bridgeOnce's literal string exactly.
+const ALREADY_FORWARDED_REASON = "Activity event already forwarded to twin";
+
+async function bridgeActivity(host: CommandHost, item?: TwinActivityItem): Promise<void> {
+    if (!item) {
+        vscode.window.showWarningMessage("Please select a Twin Activity in the MetaML Explorer to bridge toward automation.");
+        return;
+    }
+
+    const { twinId, link } = item;
+    const activityId = link.originalActivityId;
+
+    const result = await vscode.window.withProgress(
+        {
+            location: vscode.ProgressLocation.Notification,
+            title: `MetaML: Bridging Twin activity '${activityId}' toward automation...`,
+            cancellable: false,
+        },
+        async () => {
+            return host.client.bridgeActivity(twinId, activityId);
+        }
+    );
+
+    if (!result.ok) {
+        vscode.window.showErrorMessage(`MetaML: Bridge request failed for '${activityId}' - ${result.message}`);
+        return;
+    }
+
+    const decision = result.data;
+    const requestAccepted = decision.approved || decision.reason === ALREADY_FORWARDED_REASON;
+
+    if (!requestAccepted) {
+        vscode.window.showWarningMessage(
+            `MetaML: Bridge not applied for activity '${activityId}' - ${decision.reason ?? "Unknown reason"}.`
+        );
+        await host.refresh();
+        return;
+    }
+
+    // The bridge request was accepted - but per workbenchClient.ts#bridgeActivity's own
+    // documented reasoning, that alone does not prove the bound ComponentExecutor actually ran.
+    // Independently check the Twin's own execution state (real process variables, not the bridge
+    // response) before saying anything about execution or output.
+    const executionResult = await vscode.window.withProgress(
+        {
+            location: vscode.ProgressLocation.Notification,
+            title: `MetaML: Checking execution result for '${activityId}'...`,
+            cancellable: false,
+        },
+        async () => pollExecutionState(host, twinId, activityId)
+    );
+
+    showExecutionResult(activityId, decision, executionResult);
+    await host.refresh();
+}
+
+const EXECUTION_POLL_ATTEMPTS = 5;
+const EXECUTION_POLL_DELAY_MS = 400;
+
+function delay(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// Bridging drives the twin synchronously through its automation task on the backend (see
+// WorkbenchServiceImpl#bridgeAndAdvance / #advanceTwinActivity), so by the time bridgeActivity's
+// own HTTP response has returned, execution has normally already happened or failed - this is a
+// small, bounded safety margin for request/response timing, not a substitute for that
+// synchronicity, and not a mechanism of its own: it only re-reads the same read-only endpoint.
+// Stops as soon as a terminal status (EXECUTED/FAILED) is observed, or once attempts are
+// exhausted - never polls indefinitely.
+async function pollExecutionState(
+    host: CommandHost,
+    twinId: string,
+    activityId: string
+): Promise<WorkbenchResult<TwinActivityExecutionStateRecord> | undefined> {
+    let last: WorkbenchResult<TwinActivityExecutionStateRecord> | undefined;
+    for (let attempt = 0; attempt < EXECUTION_POLL_ATTEMPTS; attempt++) {
+        last = await host.client.getActivityExecutionState(twinId, activityId);
+        if (last.ok && (last.data.status === "EXECUTED" || last.data.status === "FAILED")) {
+            return last;
+        }
+        if (attempt < EXECUTION_POLL_ATTEMPTS - 1) {
+            await delay(EXECUTION_POLL_DELAY_MS);
+        }
+    }
+    return last;
+}
+
+let executionChannel: vscode.OutputChannel | undefined;
+function getExecutionChannel(): vscode.OutputChannel {
+    if (!executionChannel) {
+        executionChannel = vscode.window.createOutputChannel("MetaML Execution");
+    }
+    return executionChannel;
+}
+
+// Renders exactly what getActivityExecutionState returned - real bound agent, real derived
+// status, and the real output map a ComponentExecutor's own AutomationResult produced. Never
+// invents or backfills a field (e.g. a made-up "executor" line): if an executor identity is
+// present it is because the executor itself put it in its own output map, same as any other key.
+function formatExecutionState(activityId: string, state: TwinActivityExecutionStateRecord): string {
+    const lines = [
+        `--- Twin Activity: ${activityId} ---`,
+        `Agent:   ${state.agentName ?? "(none bound)"}`,
+        `Status:  ${state.status}`,
+    ];
+    if (state.summary) {
+        lines.push(`Summary: ${state.summary}`);
+    }
+    const outputEntries = Object.entries(state.output);
+    if (outputEntries.length > 0) {
+        lines.push("Output:");
+        for (const [key, value] of outputEntries) {
+            lines.push(`  ${key} = ${JSON.stringify(value)}`);
+        }
+    }
+    return lines.join("\n");
+}
+
+function showExecutionResult(
+    activityId: string,
+    bridgeDecision: AgentDecisionRecord,
+    executionResult: WorkbenchResult<TwinActivityExecutionStateRecord> | undefined
+): void {
+    if (!executionResult || !executionResult.ok) {
+        // The bridge itself was accepted, but the execution-state read failed or never
+        // completed - do not claim either success or failure past that point.
+        const detail = executionResult && !executionResult.ok ? `: ${executionResult.message}` : "";
+        vscode.window.showInformationMessage(
+            `MetaML: Bridge accepted for activity '${activityId}'` +
+                (bridgeDecision.agentName ? ` (agent on record: '${bridgeDecision.agentName}')` : "") +
+                `. Could not confirm execution state${detail} - check the Workbench/Cockpit for the twin's automation output.`
+        );
+        return;
+    }
+
+    const state = executionResult.data;
+    getExecutionChannel().appendLine(formatExecutionState(activityId, state));
+    getExecutionChannel().show(true);
+
+    if (state.status === "EXECUTED") {
+        const outputPreview = Object.entries(state.output)
+            .map(([key, value]) => `${key}=${JSON.stringify(value)}`)
+            .join(", ");
+        vscode.window.showInformationMessage(
+            `MetaML: '${activityId}' executed` +
+                (state.agentName ? ` by '${state.agentName}'` : "") +
+                (outputPreview ? ` - ${outputPreview}` : "") +
+                ` (see 'MetaML Execution' output channel for full detail).`
+        );
+    } else if (state.status === "FAILED") {
+        vscode.window.showErrorMessage(
+            `MetaML: '${activityId}' automation failed to execute - see the Workbench/Cockpit for the recorded incident.`
+        );
+    } else {
+        // BOUND or NOT_STARTED after polling: bridge was accepted, but automation genuinely has
+        // not run (yet, or possibly at all, e.g. if the original hasn't reached this activity) -
+        // do not claim execution happened.
+        vscode.window.showWarningMessage(
+            `MetaML: Bridge accepted for '${activityId}', but automation has not run yet (status: ${state.status}). ` +
+                `Check again once the original process has progressed further.`
+        );
     }
 }

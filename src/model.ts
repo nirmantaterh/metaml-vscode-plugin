@@ -131,3 +131,22 @@ export interface ComponentCandidateRecord {
     capabilities: string[];
     outputs?: Record<string, unknown>;
 }
+
+/**
+ * Mirrors backend TwinActivityExecutionState DTO
+ * (GET /api/v1/wb/transmute/twin/{id}/activity/{activityId}/execution).
+ *
+ * `output` is intentionally untyped beyond `Record<string, unknown>` - its keys and value types
+ * are entirely component-specific (credit-risk-assessor's `riskScore`/`riskFlagged` vs
+ * validator's `validationPassed`/`validationStatus`, etc.), exactly mirroring what the bound
+ * ComponentExecutor actually put in its AutomationResult#outputs() on the backend. Never a fixed
+ * schema - do not add named fields here for specific components' outputs.
+ */
+export interface TwinActivityExecutionStateRecord {
+    activityId: string;
+    twinActivityId: string | null;
+    agentName: string | null;
+    status: "NOT_STARTED" | "BOUND" | "EXECUTED" | "FAILED";
+    summary: string | null;
+    output: Record<string, unknown>;
+}

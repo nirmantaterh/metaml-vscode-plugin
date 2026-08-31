@@ -62,6 +62,11 @@
         "command": "metaml.aiIntegrateActivity",
         "title": "MetaML: AI Integrate Component (Natural Language)",
         "icon": "$(sparkle)"
+      },
+      {
+        "command": "metaml.bridgeActivity",
+        "title": "MetaML: Bridge Twin Activity (Advance Toward Automation)",
+        "icon": "$(arrow-right)"
       }
     ],
     "menus": {
@@ -107,6 +112,11 @@
           "command": "metaml.evolveActivity",
           "when": "view == metaml.explorer && viewItem == metaml.twinActivity",
           "group": "inline@1"
+        },
+        {
+          "command": "metaml.bridgeActivity",
+          "when": "view == metaml.explorer && viewItem == metaml.twinActivity",
+          "group": "inline@2"
         }
       ]
     },
@@ -147,7 +157,8 @@
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
     "test:unit": "tsc -p tsconfig.test.json && node --test out-test/test/*.test.js",
-    "test": "npm run test:unit"
+    "test": "npm run test:unit",
+    "test:live": "tsc -p tsconfig.test.json && node --test out-test/test/live/*.live.js"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

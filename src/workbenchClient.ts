@@ -15,7 +15,7 @@
 // template, so a real generated project has no such endpoint. Running/Stopped status is derived
 // entirely from running-projects membership - see explorerTreeProvider.ts / commands.ts.
 
-import { AgentDecisionRecord, ComponentCandidateRecord, GeneratedProjectInfo, LaunchedProject, ProcessModelSummary, TwinProcessRecord, WorkbenchResult } from "./model";
+import { AgentDecisionRecord, ComponentCandidateRecord, GeneratedProjectInfo, LaunchedProject, ProcessModelSummary, TwinActivityExecutionStateRecord, TwinProcessRecord, WorkbenchResult } from "./model";
 
 const PATHS = {
     generate: "/api/v1/wb/transmute/generate-project",
@@ -24,8 +24,10 @@ const PATHS = {
     running: "/api/v1/wb/transmute/running-projects",
     summaries: "/api/v1/wb/transmute/model/summaries",
     twins: "/api/v1/wb/transmute/twins",
+    twin: "/api/v1/wb/transmute/twin",
     evolve: "/api/v1/wb/transmute/evolve",
     agents: "/api/v1/wb/transmute/agents",
+    bridge: "/api/v1/wb/transmute/bridge",
 } as const;
 
 
@@ -86,7 +88,43 @@ export class WorkbenchClient {
         return this.getJson<ComponentCandidateRecord[]>(PATHS.agents);
     }
 
+    // POST /api/v1/wb/transmute/bridge/{twinProcessId}/{activityId} - explicitly forwards/advances
+    // a single Twin activity outside of AutoBridgeTrigger's own listener (which only reacts to the
+    // ORIGINAL process moving on its own). Both ids are path variables; the backend handler
+    // (WorkbenchController#bridgeActivityEvent -> WorkbenchServiceImpl#bridgeActivityEvent) takes
+    // no request body, so an empty object is sent purely to satisfy postJson's signature - Spring
+    // ignores it since there is no @RequestBody parameter on that handler.
+    //
+    // IMPORTANT - what a 200 here does and does NOT prove: WorkbenchServiceImpl#bridgeAndAdvance
+    // always attempts to advance the twin's token toward its automation task after this call
+    // (via advanceTwinActivity), REGARDLESS of the AgentDecision it returns - including the
+    // expected case where this activity was already evolved by a prior evolveActivity() call,
+    // where the decision comes back `approved: false, reason: "Activity event already forwarded
+    // to twin"` even though the twin is still advanced. Conversely, if that advance step itself
+    // fails, the failure is caught and logged server-side (onto the twin's own event log) rather
+    // than reflected in this response. So this method - and any caller of it - can only ever
+    // confirm the bridge REQUEST was accepted, never that the bound ComponentExecutor actually
+    // ran. See commands.ts#bridgeActivity for how the UI is worded to reflect exactly this.
+    async bridgeActivity(twinProcessId: string, activityId: string): Promise<WorkbenchResult<AgentDecisionRecord>> {
+        const encodedTwin = encodeURIComponent(twinProcessId);
+        const encodedActivity = encodeURIComponent(activityId);
+        return this.postJson<AgentDecisionRecord>(`${PATHS.bridge}/${encodedTwin}/${encodedActivity}`, {});
+    }
 
+    // GET /api/v1/wb/transmute/twin/{twinProcessId}/activity/{activityId}/execution - read-only
+    // snapshot of what the bound ComponentExecutor has actually produced for this activity, if
+    // anything (WorkbenchService#getActivityExecutionState). Never mutates twin/process state -
+    // safe to call repeatedly, including for polling right after bridgeActivity.
+    async getActivityExecutionState(
+        twinProcessId: string,
+        activityId: string
+    ): Promise<WorkbenchResult<TwinActivityExecutionStateRecord>> {
+        const encodedTwin = encodeURIComponent(twinProcessId);
+        const encodedActivity = encodeURIComponent(activityId);
+        return this.getJson<TwinActivityExecutionStateRecord>(
+            `${PATHS.twin}/${encodedTwin}/activity/${encodedActivity}/execution`
+        );
+    }
 
     private async postJson<T>(pathSuffix: string, body: unknown): Promise<WorkbenchResult<T>> {
         try {
