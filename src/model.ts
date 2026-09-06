@@ -149,4 +149,20 @@ export interface TwinActivityExecutionStateRecord {
     status: "NOT_STARTED" | "BOUND" | "EXECUTED" | "FAILED";
     summary: string | null;
     output: Record<string, unknown>;
+    /**
+     * Scope 6 identity fix: currently-active runtime siblings of this activityId on the ORIGINAL
+     * process instance, read live from the backend's own runtimeService.getActivityInstance() -
+     * never historic ordering. Mirrors backend TwinActivityExecutionState#activeInstances.
+     * Size 0 or 1 for an ordinary activity; size 2+ only for a genuinely concurrent parallel
+     * multi-instance activity. Each entry's `activityInstanceId` is the exact identity
+     * evolveActivity's optional 4th parameter accepts to target one specific sibling.
+     */
+    activeInstances: ActiveRuntimeInstanceRecord[];
+}
+
+/** Mirrors backend ActiveRuntimeInstance. loopCounter is display-only disambiguation - never an
+ * alternative identity; callers must round-trip activityInstanceId itself. */
+export interface ActiveRuntimeInstanceRecord {
+    activityInstanceId: string;
+    loopCounter: number | null;
 }

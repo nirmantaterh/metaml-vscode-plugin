@@ -4,7 +4,7 @@
 import * as vscode from "vscode";
 import { AgentDecisionRecord, DiscoveredProject, RunStatus, TwinActivityExecutionStateRecord, WorkbenchResult } from "./model";
 import { WorkbenchClient } from "./workbenchClient";
-import { ProjectItem, TwinActivityItem } from "./explorerTreeProvider";
+import { ProjectItem, TwinActivityItem, TwinProcessItem } from "./explorerTreeProvider";
 import {
     AiDecisionProvider,
     CatalogSemanticAiProvider,
@@ -23,17 +23,10 @@ export interface CommandHost {
     client: WorkbenchClient;
 
     /**
-     * Reentrancy guard for launch/stop, keyed by projectId. Found necessary by live testing, not
-     * theorized in advance: two Launch clicks close together (a double-click, or two quick
-     * presses of the inline icon) fire two concurrent launch-project requests for the same
-     * project. SpringBootProjectLauncher.launch() deliberately stop()s any existing process for
-     * that projectId before starting a fresh one (so relaunching an already-running project is a
-     * supported, idempotent operation) - but that means the SECOND concurrent call kills the
-     * FIRST call's freshly-started child process out from under it, so the first call's own HTTP
-     * response comes back as a failure even though the project ends up running fine (started by
-     * the second call). Without this guard the user sees a scary "failed to launch" error for an
-     * operation that actually succeeded. This guard does not change backend behavior - it only
-     * stops the plugin from issuing the overlapping request in the first place.
+     * Reentrancy guard for launch/stop, keyed by projectId. Two quick Launch clicks fire two
+     * concurrent requests, and the backend stops any existing process before starting a fresh one -
+     * so the second call kills the first call's child process and the first reports a failure for an
+     * operation that actually succeeded. This only stops the overlapping request being issued.
      */
     isBusy(projectId: string): boolean;
     setBusy(projectId: string, busy: boolean): void;
@@ -44,12 +37,14 @@ export function registerCommands(context: vscode.ExtensionContext, host: Command
         vscode.commands.registerCommand("metaml.generate", (item?: any) => generate(host, item)),
         vscode.commands.registerCommand("metaml.launch", (item?: ProjectItem) => launch(host, item)),
         vscode.commands.registerCommand("metaml.openTargetPlatform", (item?: ProjectItem) => openTargetPlatform(host, item)),
+        vscode.commands.registerCommand("metaml.launchTwinProcess", (item?: ProjectItem) => launchTwinProcess(host, item)),
         vscode.commands.registerCommand("metaml.stop", (item?: ProjectItem) => stop(host, item)),
         vscode.commands.registerCommand("metaml.refresh", () => host.refresh()),
         vscode.commands.registerCommand("metaml.openFile", (filePath: string) => openFile(filePath)),
         vscode.commands.registerCommand("metaml.evolveActivity", (item?: TwinActivityItem) => evolveActivity(host, item)),
-        vscode.commands.registerCommand("metaml.aiIntegrateActivity", (item?: TwinActivityItem) => aiIntegrateActivity(host, item)),
-        vscode.commands.registerCommand("metaml.bridgeActivity", (item?: TwinActivityItem) => bridgeActivity(host, item))
+        vscode.commands.registerCommand("metaml.aiIntegrateActivity", (item?: TwinActivityItem | TwinProcessItem) => aiIntegrateActivity(host, item)),
+        vscode.commands.registerCommand("metaml.bridgeActivity", (item?: TwinActivityItem) => bridgeActivity(host, item)),
+        vscode.commands.registerCommand("metaml.connectActivity", (item?: TwinProcessItem) => connectActivity(host, item))
     );
 }
 
@@ -165,6 +160,49 @@ async function openTargetPlatform(host: CommandHost, item: ProjectItem | undefin
     } catch (e) {
         vscode.window.showErrorMessage(`MetaML: Failed to open Target Platform UI at ${url} - ${(e as Error).message}`);
     }
+}
+
+// Creates the original + Twin process-instance pair for the selected project's model - the step
+// between launching the Target Platform and everything the Twin Processes subtree can do.
+// Offered only on a running project because modelId comes from the running-projects response: a
+// stopped project has none, and guessing would risk creating a Twin for an unrelated model.
+async function launchTwinProcess(host: CommandHost, item: ProjectItem | undefined): Promise<void> {
+    const project = await resolveProject(host, item);
+    if (!project) return;
+
+    const { projectId, modelId } = project.identity;
+    if (!modelId) {
+        vscode.window.showWarningMessage(
+            `MetaML: no model id is known for '${projectId}', so a Twin cannot be launched. ` +
+                `Launch the Target Platform first (the Workbench reports its model id once it is running), then try again.`
+        );
+        return;
+    }
+
+    const result = await vscode.window.withProgress(
+        {
+            location: vscode.ProgressLocation.Notification,
+            title: `MetaML: Launching Twin process for '${projectId}'...`,
+            cancellable: false,
+        },
+        async () => host.client.launchTwinProcess(modelId)
+    );
+
+    if (!result.ok) {
+        vscode.window.showErrorMessage(
+            `MetaML: failed to launch a Twin process for '${projectId}' - ${result.message}`
+        );
+        return;
+    }
+
+    const twin = result.data;
+    vscode.window.showInformationMessage(
+        `MetaML: launched Twin process '${twin.id}' (status ${twin.status ?? "UNKNOWN"}) for model ${modelId}. ` +
+            `Expand "Twin Processes" to connect an activity.`
+    );
+    // Existing discovery path: the tree re-reads twins per model on refresh, so the new Twin shows
+    // up through the same mechanism as any other, with no tree changes needed here.
+    await host.refresh();
 }
 
 async function stop(host: CommandHost, item: ProjectItem | undefined): Promise<void> {
@@ -301,6 +339,61 @@ async function openFile(filePath: string): Promise<void> {
     }
 }
 
+// Connect an original-process activity to its twin counterpart. This is the generic missing step
+// that makes Scope 6 work across arbitrary processes: by convention, twin activity IDs match
+// original activity IDs (TwinModelGenerator preserves the id), so the same id is used for both.
+// The backend validates both IDs against their respective process definitions and enforces a
+// one-to-one mapping, so invalid or duplicate connect attempts fail with a clear message. No
+// process-specific logic is involved.
+async function connectActivity(host: CommandHost, item?: TwinProcessItem): Promise<void> {
+    if (!item) {
+        vscode.window.showWarningMessage("Please select a Twin Process in the MetaML Explorer to connect an activity.");
+        return;
+    }
+
+    const twinProcessId = item.twin.id;
+
+    const activityId = await vscode.window.showInputBox({
+        title: `Connect Activity to Twin Process '${twinProcessId.substring(0, 8)}…'`,
+        prompt: "Enter the activity ID from the original process definition (e.g. Task_KYC, Checking, Task_AssessCreditRisk):",
+        placeHolder: "Activity ID (must exist in both original and twin process definitions)",
+        ignoreFocusOut: true,
+        validateInput: (value) => {
+            if (!value || !value.trim()) {
+                return "Activity ID must not be empty";
+            }
+            return undefined;
+        },
+    });
+
+    if (!activityId || !activityId.trim()) {
+        return;
+    }
+
+    const trimmedId = activityId.trim();
+
+    const result = await vscode.window.withProgress(
+        {
+            location: vscode.ProgressLocation.Notification,
+            title: `MetaML: Connecting activity '${trimmedId}' to twin process...`,
+            cancellable: false,
+        },
+        async () => {
+            // By convention, twin activity IDs match original activity IDs.
+            return host.client.connectActivity(twinProcessId, trimmedId, trimmedId);
+        }
+    );
+
+    if (result.ok) {
+        vscode.window.showInformationMessage(
+            `MetaML: Activity '${trimmedId}' connected to twin process. It is now available for component integration.`
+        );
+        await host.refresh();
+    } else {
+        vscode.window.showErrorMessage(`MetaML: Failed to connect activity - ${result.message}`);
+    }
+}
+
 async function evolveActivity(host: CommandHost, item?: TwinActivityItem): Promise<void> {
     if (!item) {
         vscode.window.showWarningMessage("Please select a Twin Activity in the MetaML Explorer to integrate a component.");
@@ -353,14 +446,118 @@ async function evolveActivity(host: CommandHost, item?: TwinActivityItem): Promi
     }
 }
 
-async function aiIntegrateActivity(host: CommandHost, item?: TwinActivityItem): Promise<void> {
+async function aiIntegrateActivity(host: CommandHost, item?: TwinActivityItem | TwinProcessItem): Promise<void> {
     if (!item) {
-        vscode.window.showWarningMessage("Please select a Twin Activity in the MetaML Explorer to perform AI-driven integration.");
+        vscode.window.showWarningMessage("Please select a Twin Activity or Twin Process in the MetaML Explorer to perform AI-driven integration.");
         return;
     }
 
-    const { twinId, link } = item;
-    const activityId = link.originalActivityId;
+    let twinId: string;
+    let activityId: string;
+
+    if (item instanceof TwinActivityItem) {
+        // Standard path: activity already connected.
+        twinId = item.twinId;
+        activityId = item.link.originalActivityId;
+    } else if (item instanceof TwinProcessItem) {
+        // Generalized path: user invokes AI Integrate directly on a Twin Process. Prompt for the
+        // activity ID, auto-connect it (the backend validates against the process definition), then
+        // proceed with the normal AI evaluation flow. This is what makes Scope 6 work for any
+        // process — no pre-connected activities required.
+        twinId = item.twin.id;
+
+        const inputId = await vscode.window.showInputBox({
+            title: `AI-Driven Integration: Select Activity on Twin '${twinId.substring(0, 8)}…'`,
+            prompt: "Enter the activity ID from the process definition to integrate a component into:",
+            placeHolder: "e.g. Task_KYC, Checking, Task_AssessCreditRisk",
+            ignoreFocusOut: true,
+            validateInput: (value) => {
+                if (!value || !value.trim()) {
+                    return "Activity ID must not be empty";
+                }
+                return undefined;
+            },
+        });
+
+        if (!inputId || !inputId.trim()) {
+            return;
+        }
+        activityId = inputId.trim();
+
+        // Check if this activity is already connected to the twin.
+        const alreadyLinked = item.twin.activityLinks?.some(
+            (link) => link.originalActivityId === activityId
+        );
+
+        if (!alreadyLinked) {
+            // Auto-connect: by convention, twin activity IDs match original IDs.
+            const connectResult = await vscode.window.withProgress(
+                {
+                    location: vscode.ProgressLocation.Notification,
+                    title: `MetaML: Connecting activity '${activityId}' to twin process...`,
+                    cancellable: false,
+                },
+                async () => host.client.connectActivity(twinId, activityId, activityId)
+            );
+
+            if (!connectResult.ok) {
+                vscode.window.showErrorMessage(
+                    `MetaML: Failed to connect activity '${activityId}' - ${connectResult.message}`
+                );
+                return;
+            }
+        }
+    } else {
+        vscode.window.showWarningMessage("Please select a Twin Activity or Twin Process in the MetaML Explorer.");
+        return;
+    }
+
+    // Runtime instance discovery (Scope 6 identity fix): evolveActivity's legacy 3-arg overload
+    // resolves "the" runtime visit via the backend's currentVisitId() heuristic (most-recently-
+    // started still-active visit) - it cannot deterministically target one sibling of a parallel
+    // multi-instance activity. Discover live siblings via the same read-only execution-state
+    // endpoint the UI already polls after Bridge, and let the user pick one only when there is a
+    // genuine choice to make. Read-only and best-effort: any failure here (including the endpoint
+    // being unreachable) falls back to zero known instances, i.e. exactly today's behavior - it
+    // never blocks the AI-integrate flow on this discovery step.
+    let activityInstanceId: string | undefined;
+    const executionState = await host.client.getActivityExecutionState(twinId, activityId);
+    const activeInstances = executionState.ok ? executionState.data?.activeInstances ?? [] : [];
+    if (activeInstances.length > 1) {
+        const picked = await vscode.window.showQuickPick(
+            activeInstances.map((instance) => ({
+                label: instance.loopCounter !== null
+                    ? `Instance ${instance.loopCounter}`
+                    : instance.activityInstanceId,
+                description: instance.activityInstanceId,
+                instance,
+            })),
+            {
+                title: `Activity '${activityId}' has ${activeInstances.length} concurrently active runtime instances`,
+                placeHolder: "Select which runtime instance to integrate the component into",
+                ignoreFocusOut: true,
+            }
+        );
+        if (!picked) {
+            return;
+        }
+        activityInstanceId = picked.instance.activityInstanceId;
+    }
+
+    // Claim the activity for integration BEFORE the slow part of this flow. The backend's
+    // auto-bridge binds its own default component and runs the activity the instant the original
+    // process reaches it - there is no grace period to race, and evolution is only legal once the
+    // activity HAS been reached, so without this claim the default component would always be the
+    // one that actually executed and the AI's choice could never take effect. Best-effort: if the
+    // claim fails (older backend, twin already ended) the flow continues exactly as before rather
+    // than blocking integration on it.
+    const claim = await host.client.requestComponentIntegration(twinId, activityId, activityInstanceId);
+    if (!claim.ok) {
+        vscode.window.showWarningMessage(
+            `MetaML: Could not reserve activity '${activityId}' for integration - ${claim.message}. `
+            + `Continuing, but the Twin may execute its default component before this integration completes.`
+        );
+    }
 
     const userIntent = await vscode.window.showInputBox({
         title: `AI-Driven Component Integration: Activity '${activityId}'`,
@@ -448,7 +645,7 @@ async function aiIntegrateActivity(host: CommandHost, item?: TwinActivityItem): 
             cancellable: false,
         },
         async () => {
-            return host.client.evolveActivity(twinId, activityId, recommendedComponent);
+            return host.client.evolveActivity(twinId, activityId, recommendedComponent, activityInstanceId);
         }
     );
 
@@ -456,8 +653,57 @@ async function aiIntegrateActivity(host: CommandHost, item?: TwinActivityItem): 
         const evolveResult = result.data;
         if (evolveResult.approved) {
             vscode.window.showInformationMessage(
-                `MetaML: Successfully integrated AI-recommended component '${evolveResult.agentName || recommendedComponent}' into activity '${activityId}'.`
+                `MetaML: Successfully integrated AI-recommended component '${evolveResult.agentName || recommendedComponent}' into activity '${activityId}'${activityInstanceId ? ` (instance ${activityInstanceId})` : ""}.`
             );
+
+            // Binding alone does not run anything: evolveActivity only records WHICH component is
+            // bound. Carry the same action through the rest of the chain - bridge the activity to
+            // the Twin, then read the Twin's own execution state - so "AI Integrate Component"
+            // actually reaches the bound ComponentExecutor instead of stopping at the binding and
+            // leaving the user to discover a separate Bridge command. Deliberately reuses the very
+            // same bridge call, poll, and renderer the standalone Bridge command uses, so nothing
+            // is claimed here that that command would not also have shown.
+            const bridgeResult = await vscode.window.withProgress(
+                {
+                    location: vscode.ProgressLocation.Notification,
+                    title: `MetaML: Bridging '${activityId}' so the integrated component executes...`,
+                    cancellable: false,
+                },
+                async () => host.client.bridgeActivity(twinId, activityId)
+            );
+
+            if (!bridgeResult.ok) {
+                vscode.window.showWarningMessage(
+                    `MetaML: Component '${evolveResult.agentName || recommendedComponent}' was bound to '${activityId}', but the bridge request failed - ${bridgeResult.message}. Use "MetaML: Bridge Twin Activity" to retry.`
+                );
+                await host.refresh();
+                return;
+            }
+
+            const bridgeDecision = bridgeResult.data;
+            const bridgeAccepted =
+                bridgeDecision.approved || bridgeDecision.reason === ALREADY_FORWARDED_REASON;
+
+            if (!bridgeAccepted) {
+                vscode.window.showWarningMessage(
+                    `MetaML: Component '${evolveResult.agentName || recommendedComponent}' was bound to '${activityId}', but the bridge was not applied - ${bridgeDecision.reason ?? "Unknown reason"}.`
+                );
+                await host.refresh();
+                return;
+            }
+
+            const executionResult = await vscode.window.withProgress(
+                {
+                    location: vscode.ProgressLocation.Notification,
+                    title: `MetaML: Checking execution result for '${activityId}'...`,
+                    cancellable: false,
+                },
+                async () => pollExecutionState(host, twinId, activityId)
+            );
+
+            showExecutionResult(activityId, bridgeDecision, executionResult);
+            await host.refresh();
+            return;
         } else {
             vscode.window.showWarningMessage(
                 `MetaML: Component integration for '${activityId}' not approved by governance: ${evolveResult.reason ?? "Unknown reason"}.`

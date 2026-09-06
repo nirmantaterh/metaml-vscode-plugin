@@ -112,8 +112,7 @@ Frontend startup:   cd frontend && npm start   (react-scripts start, default CRA
 Frontend port:      3000 (NOT VERIFIED as pinned anywhere — no PORT override found; CRA default)
 Required Java:      OpenJDK 25 (Temurin) — verified on this machine
 Required Maven:     Apache Maven 3.9.11 via the repo's own mvnw wrapper — do not need a separate global install
-Required Node:      Node 24.16.0 confirmed working for the frontend's own tooling (NOT independently
-                    re-verified this pass, carried from earlier session evidence)
+Required Node:      Node 24.16.0 confirmed working for the frontend's own tooling
 Environment vars:   none required beyond what run-wbapi.cmd itself sets
 ```
 

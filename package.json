@@ -40,6 +40,11 @@
         "icon": "$(browser)"
       },
       {
+        "command": "metaml.launchTwinProcess",
+        "title": "MetaML: Launch Twin Process",
+        "icon": "$(git-merge)"
+      },
+      {
         "command": "metaml.stop",
         "title": "MetaML: Stop Target Platform",
         "icon": "$(stop)"
@@ -67,6 +72,11 @@
         "command": "metaml.bridgeActivity",
         "title": "MetaML: Bridge Twin Activity (Advance Toward Automation)",
         "icon": "$(arrow-right)"
+      },
+      {
+        "command": "metaml.connectActivity",
+        "title": "MetaML: Connect Activity to Twin Process",
+        "icon": "$(link)"
       }
     ],
     "menus": {
@@ -99,9 +109,19 @@
           "group": "inline@1"
         },
         {
-          "command": "metaml.stop",
+          "command": "metaml.launchTwinProcess",
           "when": "view == metaml.explorer && viewItem == metaml.project.running",
           "group": "inline@2"
+        },
+        {
+          "command": "metaml.launchTwinProcess",
+          "when": "view == metaml.explorer && viewItem == metaml.project.running",
+          "group": "7_metaml@0"
+        },
+        {
+          "command": "metaml.stop",
+          "when": "view == metaml.explorer && viewItem == metaml.project.running",
+          "group": "inline@3"
         },
         {
           "command": "metaml.aiIntegrateActivity",
@@ -132,6 +152,26 @@
           "command": "metaml.bridgeActivity",
           "when": "view == metaml.explorer && viewItem == metaml.twinActivity",
           "group": "7_metaml@2"
+        },
+        {
+          "command": "metaml.connectActivity",
+          "when": "view == metaml.explorer && viewItem == metaml.twinProcess",
+          "group": "inline@0"
+        },
+        {
+          "command": "metaml.aiIntegrateActivity",
+          "when": "view == metaml.explorer && viewItem == metaml.twinProcess",
+          "group": "inline@1"
+        },
+        {
+          "command": "metaml.connectActivity",
+          "when": "view == metaml.explorer && viewItem == metaml.twinProcess",
+          "group": "7_metaml@0"
+        },
+        {
+          "command": "metaml.aiIntegrateActivity",
+          "when": "view == metaml.explorer && viewItem == metaml.twinProcess",
+          "group": "7_metaml@1"
         }
       ]
     },
@@ -150,7 +190,10 @@
         },
         "metaml.aiProvider": {
           "type": "string",
-          "enum": ["ollama", "semantic"],
+          "enum": [
+            "ollama",
+            "semantic"
+          ],
           "default": "ollama",
           "description": "AI provider used for natural language component recommendation ('ollama' for real local LLM, 'semantic' for offline semantic matching)."
         },

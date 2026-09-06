@@ -286,6 +286,176 @@ test("evolveActivity: network failure returns ok:false with undefined status", a
     }
 });
 
+// TEST D (Scope 6 identity fix): the client request includes activityInstanceId when supplied.
+test("evolveActivity: POSTs activityInstanceId in body when supplied", async () => {
+    const captured = mockFetchCapture(200, {
+        message: "Success!",
+        data: { agentType: "validator", approved: true, agentName: "validator-agent-01", reason: null, riskFlagged: false, governanceDecision: null },
+    });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    await client.evolveActivity("twin-1", "Task_MI", "validator", "activity-instance-42");
+    assert.equal(captured.url, "http://127.0.0.1:8082/api/v1/wb/transmute/evolve");
+    const body = JSON.parse(captured.init?.body as string);
+    assert.equal(body.twinProcessId, "twin-1");
+    assert.equal(body.activityId, "Task_MI");
+    assert.equal(body.agentType, "validator");
+    assert.equal(body.activityInstanceId, "activity-instance-42");
+});
+
+// Legacy compatibility: existing (3-arg) callers must produce a byte-for-byte identical request
+// body to before this fix - no activityInstanceId key at all, not even as null/undefined.
+test("evolveActivity: omits activityInstanceId from body when not supplied", async () => {
+    const captured = mockFetchCapture(200, {
+        message: "Success!",
+        data: { agentType: "validator", approved: true, agentName: "validator-agent-01", reason: null, riskFlagged: false, governanceDecision: null },
+    });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    await client.evolveActivity("twin-1", "Task_KYC", "validator");
+    const body = JSON.parse(captured.init?.body as string);
+    assert.deepEqual(Object.keys(body).sort(), ["activityId", "agentType", "twinProcessId"]);
+    assert.equal("activityInstanceId" in body, false);
+});
+
+// launchTwinProcess - creates the original + Twin Camunda instance pair (POST /transmute/launch).
+// This is the step that had no plugin entry point at all; every other Twin call in this client can
+// only act on a Twin that already exists.
+test("launchTwinProcess: 200 returns the created TwinProcessRecord", async () => {
+    const twin = { id: "twin-9", modelId: "m-42", projectId: "default", status: "RUNNING", launchedAt: "now", activityLinks: [] };
+    mockFetchOnce(200, { message: "Success!", data: twin });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.launchTwinProcess("m-42");
+    assert.equal(result.ok, true);
+    if (result.ok) {
+        assert.equal(result.data.id, "twin-9");
+        assert.equal(result.data.status, "RUNNING");
+        assert.deepEqual(result.data.activityLinks, []);
+    }
+});
+
+test("launchTwinProcess: POSTs to /transmute/launch with exactly { modelId }", async () => {
+    const captured = mockFetchCapture(200, { message: "Success!", data: { id: "twin-9" } });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    await client.launchTwinProcess("m-42");
+    assert.equal(captured.url, "http://127.0.0.1:8082/api/v1/wb/transmute/launch");
+    assert.equal(captured.init?.method, "POST");
+    const body = JSON.parse(captured.init?.body as string);
+    assert.deepEqual(body, { modelId: "m-42" });
+});
+
+// Distinct endpoint from launchProject - a regression here would silently start the generated
+// Spring Boot app instead of creating a Twin, which is exactly the confusion this command exists
+// to resolve.
+test("launchTwinProcess: does not hit the launch-project endpoint", async () => {
+    const captured = mockFetchCapture(200, { message: "Success!", data: { id: "twin-9" } });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    await client.launchTwinProcess("m-42");
+    assert.equal(captured.url?.endsWith("/transmute/launch"), true);
+    assert.equal(captured.url?.includes("launch-project"), false);
+});
+
+test("launchTwinProcess: 404 unknown model surfaces status and message", async () => {
+    mockFetchOnce(404, { message: "Process model not found: nope", data: null });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.launchTwinProcess("nope");
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+        assert.equal(result.status, 404);
+        assert.match(result.message, /not found/);
+    }
+});
+
+test("launchTwinProcess: 400 blank modelId surfaces status 400", async () => {
+    mockFetchOnce(400, { message: "modelId must not be blank", data: null });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.launchTwinProcess("");
+    assert.equal(result.ok, false);
+    if (!result.ok) { assert.equal(result.status, 400); }
+});
+
+test("launchTwinProcess: network failure returns ok:false with undefined status", async () => {
+    mockFetchReject("ECONNREFUSED");
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.launchTwinProcess("m-42");
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+        assert.equal(result.status, undefined);
+        assert.match(result.message, /Could not reach the Workbench/);
+    }
+});
+
+// The backend places no duplicate guard on /transmute/launch: a second call for the same model
+// yields another independent Twin rather than an error. Recorded so a future backend change that
+// starts rejecting duplicates is caught here rather than in the demo.
+test("launchTwinProcess: repeated launch for the same model returns a second distinct Twin", async () => {
+    mockFetchOnce(200, { message: "Success!", data: { id: "twin-A", modelId: "m-42", status: "RUNNING" } });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const first = await client.launchTwinProcess("m-42");
+    mockFetchOnce(200, { message: "Success!", data: { id: "twin-B", modelId: "m-42", status: "RUNNING" } });
+    const second = await client.launchTwinProcess("m-42");
+    assert.equal(first.ok && second.ok, true);
+    if (first.ok && second.ok) {
+        assert.notEqual(first.data.id, second.data.id);
+    }
+});
+
+test("connectActivity: 200 returns updated twin process", async () => {
+    const updatedTwin = { id: "twin-1", modelId: "m1", status: "RUNNING", activityLinks: [{ originalActivityId: "Checking", twinActivityId: "Checking" }] };
+    mockFetchOnce(200, { message: "Success!", data: updatedTwin });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.connectActivity("twin-1", "Checking", "Checking");
+    assert.equal(result.ok, true);
+    if (result.ok) {
+        const data = result.data as any;
+        assert.equal(data.activityLinks.length, 1);
+        assert.equal(data.activityLinks[0].originalActivityId, "Checking");
+    }
+});
+
+test("connectActivity: 400 duplicate link surfaces error", async () => {
+    mockFetchOnce(400, { message: "Twin activity 'Checking' is already connected to original activity 'Checking'", data: null });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.connectActivity("twin-1", "OtherTask", "Checking");
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+        assert.equal(result.status, 400);
+        assert.match(result.message, /already connected/);
+    }
+});
+
+test("connectActivity: 404 unknown twin surfaces error", async () => {
+    mockFetchOnce(404, { message: "Twin process not found: nonexistent", data: null });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.connectActivity("nonexistent", "Checking", "Checking");
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+        assert.equal(result.status, 404);
+        assert.match(result.message, /not found/);
+    }
+});
+
+test("connectActivity: network failure returns ok:false with undefined status", async () => {
+    mockFetchReject("ECONNREFUSED");
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    const result = await client.connectActivity("twin-1", "Checking", "Checking");
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+        assert.equal(result.status, undefined);
+        assert.match(result.message, /Could not reach the Workbench/);
+    }
+});
+
+test("connectActivity: POSTs to /connect with correct body", async () => {
+    const captured = mockFetchCapture(200, { message: "Success!", data: { id: "twin-1", activityLinks: [] } });
+    const client = new WorkbenchClient("http://127.0.0.1:8082");
+    await client.connectActivity("twin-1", "Task_KYC", "Task_KYC");
+    assert.equal(captured.url, "http://127.0.0.1:8082/api/v1/wb/transmute/connect");
+    assert.equal(captured.init?.method, "POST");
+    const body = JSON.parse(captured.init?.body as string);
+    assert.equal(body.twinProcessId, "twin-1");
+    assert.equal(body.originalActivityId, "Task_KYC");
+    assert.equal(body.twinActivityId, "Task_KYC");
+});
+
 test("listAgents: 200 returns candidate agent list", async () => {
     const mockAgents = [
         {

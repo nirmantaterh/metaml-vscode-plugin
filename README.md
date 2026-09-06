@@ -44,8 +44,7 @@ not itself create Twins) for a project you have generated and launched from this
 
 This flow is covered by a deterministic (no live-LLM dependency), backend-integrated regression
 test using the real compiled `WorkbenchClient` - see `test/live/README.md` for how to run it. The
-live-AI half specifically (steps 3-4 above) is covered separately and manually - see
-`scratch/canonical_live_causal_trace.js`.
+live-AI half specifically (steps 3-4 above) is verified manually against a running Ollama instance.
 
 ## Target Platform Lifecycle & Tree View
 

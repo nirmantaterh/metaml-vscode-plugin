@@ -213,7 +213,7 @@ test("governance approves binding the catalog-resolved candidate to Task_KYC via
     );
 });
 
-test("plugin-driven bridge (Pass 1) via the real WorkbenchClient advances Task_KYC toward automation", async () => {
+test("plugin-driven bridge via the real WorkbenchClient advances Task_KYC toward automation", async () => {
     assert.ok(twinId, "Expected a Twin to have been launched in before()");
 
     const result: WorkbenchResult<AgentDecisionRecord> = await client.bridgeActivity(twinId!, TASK_KYC);

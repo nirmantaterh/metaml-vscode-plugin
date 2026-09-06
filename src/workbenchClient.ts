@@ -1,19 +1,9 @@
-// Thin HTTP client for the three Workbench endpoints this extension reuses. No new backend
-// capability is introduced anywhere here - every call below hits an endpoint that already exists
-// and is already load-bearing in production:
+// Thin HTTP client over Workbench endpoints that already exist - this adds no backend capability.
+// The Workbench binds to 127.0.0.1 with permitAll() and CSRF disabled, so no credentials are needed
+// or possible from a local client. Uses the extension host's built-in fetch, so no HTTP dependency.
 //
-//   POST {base}/api/v1/wb/transmute/launch-project   {projectId}  -> LaunchedProject
-//   POST {base}/api/v1/wb/transmute/stop-project     {projectId}  -> boolean
-//   GET  {base}/api/v1/wb/transmute/running-projects              -> LaunchedProject[]
-//
-// The Workbench binds only to 127.0.0.1 with permitAll()+CSRF disabled (WebSecurityConfig), so no
-// auth/credentials are needed or possible from a local client. Uses the global `fetch` built into
-// the VS Code extension host's Node runtime - no HTTP dependency required.
-//
-// GET /api/v1/platform/info is deliberately NOT used anywhere in this client: it only exists in
-// the templates/camundademo template, which is not the Workbench's live-configured generation
-// template, so a real generated project has no such endpoint. Running/Stopped status is derived
-// entirely from running-projects membership - see explorerTreeProvider.ts / commands.ts.
+// Running/Stopped is derived from running-projects membership, not from /platform/info - that
+// endpoint only exists in the camundademo template, not in a real generated project.
 
 import { AgentDecisionRecord, ComponentCandidateRecord, GeneratedProjectInfo, LaunchedProject, ProcessModelSummary, TwinActivityExecutionStateRecord, TwinProcessRecord, WorkbenchResult } from "./model";
 
@@ -25,7 +15,10 @@ const PATHS = {
     summaries: "/api/v1/wb/transmute/model/summaries",
     twins: "/api/v1/wb/transmute/twins",
     twin: "/api/v1/wb/transmute/twin",
+    launchTwin: "/api/v1/wb/transmute/launch",
+    connect: "/api/v1/wb/transmute/connect",
     evolve: "/api/v1/wb/transmute/evolve",
+    integrationClaim: "/api/v1/wb/transmute/integration-claim",
     agents: "/api/v1/wb/transmute/agents",
     bridge: "/api/v1/wb/transmute/bridge",
 } as const;
@@ -64,22 +57,69 @@ export class WorkbenchClient {
         return this.getJson<ProcessModelSummary[]>(PATHS.summaries);
     }
 
+    // The only way a Twin comes into existence - every other Twin call here acts on one that already
+    // exists. Distinct from launchProject, which starts the generated app and creates no Twin.
+    // No duplicate guard server-side: each call yields another independent Twin, so this is only ever
+    // invoked from an explicit user action.
+    async launchTwinProcess(modelId: string): Promise<WorkbenchResult<TwinProcessRecord>> {
+        return this.postJson<TwinProcessRecord>(PATHS.launchTwin, { modelId });
+    }
+
     // GET /api/v1/wb/transmute/twins?modelId=<modelId> - returns all twins for the model, empty array when none exist.
     async getTwinProcesses(modelId: string): Promise<WorkbenchResult<TwinProcessRecord[]>> {
         const encoded = encodeURIComponent(modelId);
         return this.getJson<TwinProcessRecord[]>(`${PATHS.twins}?modelId=${encoded}`);
     }
 
+    // POST /api/v1/wb/transmute/integration-claim - claims an activity for component integration so
+    // the backend's auto-bridge holds the twin at it instead of autonomously running its default
+    // component the moment the original process reaches it. Must be called BEFORE the slow part of
+    // the AI flow (inference + human confirmation), because the auto-bridge fires the instant the
+    // activity is reached - there is no grace period to race. Released by the evolve that follows.
+    async requestComponentIntegration(
+        twinProcessId: string,
+        activityId: string,
+        activityInstanceId?: string
+    ): Promise<WorkbenchResult<TwinProcessRecord>> {
+        const body: Record<string, unknown> = { twinProcessId, activityId };
+        if (activityInstanceId) {
+            body.activityInstanceId = activityInstanceId;
+        }
+        return this.postJson<TwinProcessRecord>(PATHS.integrationClaim, body);
+    }
+
     // POST /api/v1/wb/transmute/evolve - binds agentType to twin activity after governance check.
+    // activityInstanceId is optional (Scope 6 identity fix): when supplied, it targets one
+    // specific runtime sibling of a parallel multi-instance activity (WorkbenchController routes
+    // to evolveActivity's 4-argument overload); omitted, existing single-instance behavior is
+    // unchanged byte-for-byte - the field is only added to the request body when present.
     async evolveActivity(
         twinProcessId: string,
         activityId: string,
-        agentType: string
+        agentType: string,
+        activityInstanceId?: string
     ): Promise<WorkbenchResult<AgentDecisionRecord>> {
-        return this.postJson<AgentDecisionRecord>(PATHS.evolve, {
+        const body: Record<string, unknown> = { twinProcessId, activityId, agentType };
+        if (activityInstanceId) {
+            body.activityInstanceId = activityInstanceId;
+        }
+        return this.postJson<AgentDecisionRecord>(PATHS.evolve, body);
+    }
+
+    // POST /api/v1/wb/transmute/connect - creates an ActivityLink between an original-process
+    // activity and a twin-process activity, enabling subsequent evolve/bridge operations on it.
+    // The backend (WorkbenchServiceImpl#connectActivity) validates both activity IDs against their
+    // respective process definitions and enforces a one-to-one mapping. By convention, twin activity
+    // IDs match original activity IDs (see EvolvePage.js#handleConnect, TwinModelGenerator).
+    async connectActivity(
+        twinProcessId: string,
+        originalActivityId: string,
+        twinActivityId: string
+    ): Promise<WorkbenchResult<unknown>> {
+        return this.postJson<unknown>(PATHS.connect, {
             twinProcessId,
-            activityId,
-            agentType,
+            originalActivityId,
+            twinActivityId,
         });
     }
 
@@ -88,23 +128,12 @@ export class WorkbenchClient {
         return this.getJson<ComponentCandidateRecord[]>(PATHS.agents);
     }
 
-    // POST /api/v1/wb/transmute/bridge/{twinProcessId}/{activityId} - explicitly forwards/advances
-    // a single Twin activity outside of AutoBridgeTrigger's own listener (which only reacts to the
-    // ORIGINAL process moving on its own). Both ids are path variables; the backend handler
-    // (WorkbenchController#bridgeActivityEvent -> WorkbenchServiceImpl#bridgeActivityEvent) takes
-    // no request body, so an empty object is sent purely to satisfy postJson's signature - Spring
-    // ignores it since there is no @RequestBody parameter on that handler.
+    // Advances one Twin activity explicitly, outside AutoBridgeTrigger's listener. Both ids are path
+    // variables and the handler takes no body; the empty object only satisfies postJson's signature.
     //
-    // IMPORTANT - what a 200 here does and does NOT prove: WorkbenchServiceImpl#bridgeAndAdvance
-    // always attempts to advance the twin's token toward its automation task after this call
-    // (via advanceTwinActivity), REGARDLESS of the AgentDecision it returns - including the
-    // expected case where this activity was already evolved by a prior evolveActivity() call,
-    // where the decision comes back `approved: false, reason: "Activity event already forwarded
-    // to twin"` even though the twin is still advanced. Conversely, if that advance step itself
-    // fails, the failure is caught and logged server-side (onto the twin's own event log) rather
-    // than reflected in this response. So this method - and any caller of it - can only ever
-    // confirm the bridge REQUEST was accepted, never that the bound ComponentExecutor actually
-    // ran. See commands.ts#bridgeActivity for how the UI is worded to reflect exactly this.
+    // A 200 proves the bridge request was ACCEPTED, never that the executor ran: the backend advances
+    // the twin regardless of the AgentDecision it returns, and a failure in that step is logged onto
+    // the twin's event log rather than reflected here. See commands.ts#bridgeActivity.
     async bridgeActivity(twinProcessId: string, activityId: string): Promise<WorkbenchResult<AgentDecisionRecord>> {
         const encodedTwin = encodeURIComponent(twinProcessId);
         const encodedActivity = encodeURIComponent(activityId);

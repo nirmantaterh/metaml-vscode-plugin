@@ -37,7 +37,7 @@ of the plugin↔backend boundary.
 Proves the deterministic backend causal chain through the real plugin client. Does **not**
 exercise the VS Code Extension Host (no `@vscode/test-electron` in this repo — see the test file's
 header for why) and does **not** exercise the natural-language AI path (see
-`scratch/canonical_live_causal_trace.js` for that, run manually against a live Ollama instance).
+that half is verified manually against a live Ollama instance).
 A human walking the same steps inside actual VS Code remains the separate, required
 customer-facing proof this test does not replace.
 
