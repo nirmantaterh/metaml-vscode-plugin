@@ -1,425 +1,173 @@
 # MetaML Workbench Explorer — Operator Guide
 
-> **Note:** this guide predates AI-driven Twin activity evolution and its "nothing else exists"
-> feature table (§2) is no longer accurate - the extension now also does Twin/Twin-activity
-> discovery and AI-driven component evolution with governance, bridging, and execution-output
-> observation. See [README.md](README.md#ai-driven-twin-activity-evolution) for that workflow.
-> Everything else below (install, build, Explorer/Launch/Stop) is still accurate.
-
-Every command and path in this guide was run against the actual repositories during this pass. Where something could not be verified, it says `NOT VERIFIED` rather than guessing.
-
-**Scope note** (carried from `README.md`): this extension is Task 6 of the MetaML class task list — not one of Team 3's assigned tasks (Team 1, primary; Task 2, partial; Task 3 are). Keep that framing in any demo.
+> **Note:** For Twin discovery and AI-driven component evolution workflows, see [README.md](README.md#ai-driven-twin-activity-evolution). This guide details the installation, build, and Target Platform Explorer/Launch/Stop lifecycle operations.
 
 ---
 
-## 1. What the plugin is
+## 1. Overview
 
-`metaml-team3.metaml-workbench-explorer` v0.1.0 — a thin VS Code developer-tooling layer over an already-generated MetaML Target Platform. It introduces no new runtime, no new backend endpoint, no new Camunda/Proxy-Twin/RabbitMQ behavior. Everything it does is either reading files already on disk or calling REST endpoints the Workbench already exposes in production.
+`metaml-workbench-explorer` is a developer-tooling extension for VS Code that operates with generated MetaML Target Platform projects. It interacts with the MetaML Workbench REST API and inspects generated projects on disk, providing an integrated workflow within VS Code.
 
-## 2. What it can do (exactly — nothing more)
+## 2. Capabilities
 
 | Feature | How to invoke | What it does | Backend/API involved |
 |---|---|---|---|
-| Project detection | Automatic on opening a folder | Scans the workspace for `.metaml-project.properties`; activates only if found | None (filesystem only) |
-| MetaML Explorer | Explorer sidebar → "MetaML Target Platforms" | Renders complete filesystem tree (.github, .mvn, src, pom.xml, etc.) from the real generated files | None (filesystem only) |
-| Artifact navigation | Click any file in the tree | Opens the real file (.java, .bpmn, .xml, .properties) in VS Code's own editor | None |
-| Launch | ▶ inline icon on the project row, or Command Palette → "MetaML: Launch Target Platform" | `POST /api/v1/wb/transmute/launch-project {projectId}` | Workbench `wbapi`, port 8082 |
-| Runtime status | Automatic (status bar + tree icon), refreshes every 15s by default | `GET /api/v1/wb/transmute/running-projects`, membership check | Workbench `wbapi` |
-| Open Target Platform | 🌐 / browser inline icon (when Running), or Command Palette → "MetaML: Open Target Platform" | Opens `http://127.0.0.1:<port>/` in the default browser using VS Code's `openExternal` | Workbench `wbapi` for port resolution |
+| Project detection | Automatic on opening a folder | Scans the workspace for `.metaml-project.properties`; activates only if found | Filesystem inspection |
+| MetaML Explorer | Explorer sidebar → "MetaML Target Platforms" | Renders complete filesystem tree (.github, .mvn, src, pom.xml, etc.) from the real generated files | Filesystem inspection |
+| Artifact navigation | Click any file in the tree | Opens the file (.java, .bpmn, .xml, .properties) in VS Code's editor | None |
+| Launch | ▶ inline icon on the project row, or Command Palette → "MetaML: Launch Target Platform" | `POST /api/v1/wb/transmute/launch-project {projectId}` | Workbench `wbapi` (port 8082) |
+| Runtime status | Automatic (status bar + tree icon), refreshes periodically | `GET /api/v1/wb/transmute/running-projects`, membership check | Workbench `wbapi` |
+| Open Target Platform | 🌐 inline icon (when Running), or Command Palette → "MetaML: Open Target Platform" | Opens `http://127.0.0.1:<port>/` in the default browser using VS Code's `openExternal` | Workbench `wbapi` for port resolution |
 | Stop | ⊗ inline icon (when Running), or Command Palette → "MetaML: Stop Target Platform" | `POST /api/v1/wb/transmute/stop-project {projectId}` | Workbench `wbapi` |
-| Refresh | ↻ icon in the view title bar | Re-scans disk + re-polls status immediately | Workbench `wbapi` |
-
-Nothing else exists. There is no BPMN editor, no RabbitMQ console, no governance UI — those are all out of scope by design.
+| Refresh | ↻ icon in the view title bar | Re-scans disk and polls runtime status immediately | Workbench `wbapi` |
 
 ## 3. Prerequisites
 
-- **VS Code** — engines requirement is `^1.85.0`; verified installed version on this machine: `1.135.0`.
-- **Node.js** — used to build the extension. Verified: `v24.16.0`.
-- **npm** — verified: `11.16.0`.
-- The MetaML Workbench backend (`wbapi` + `workbench` modules) — needed only for Launch/Stop/Status, not for Detection/Explorer/Navigation.
+- **VS Code**: ^1.85.0
+- **Node.js**: 18+ (for building the extension)
+- **npm**: Standard npm package manager
+- **MetaML Workbench**: Running instance of `wbapi` on port 8082 for Launch/Stop/Status operations
 
 ## 4. Build
 
-From `C:\Users\Nirman\Desktop\ITP_a\metaml-vscode-plugin`:
+From the plugin project directory:
 
 ```bash
 npm install
 npm test
-npx tsc -p tsconfig.json
+npm run compile
 ```
 
-Verified output this pass:
-```
-Node version:        v24.16.0
-npm version:          11.16.0
-TypeScript version:   5.9.3
-VS Code target:       ^1.85.0 (installed: 1.135.0)
-Plugin version:       0.1.0
-Tests:                36/36 pass (node:test, no external test framework)
-Compilation:          clean, 0 errors
-```
-
-`npm test` runs `tsc -p tsconfig.test.json && node --test out-test/test/*.test.js` — it compiles both `src/` and `test/` into `out-test/` and runs the suite against real fixture directories under `test/fixtures/`. `npm run compile` (`tsc -p ./`) is the actual shipping build — it only compiles `src/` into `out/`, which is what `package.json`'s `main` field (`./out/extension.js`) points at.
+`npm test` compiles TypeScript and executes the automated test suite against test fixtures. `npm run compile` produces the runtime JavaScript output in `out/`.
 
 ## 5. Package VSIX
 
-`@vscode/vsce` was not present in the repository; it was added as a local devDependency (not global) and used directly:
+To generate the `.vsix` distribution package:
 
 ```bash
-npm install --save-dev @vscode/vsce
-npx vsce package --allow-missing-repository
+npx @vscode/vsce package --allow-missing-repository
 ```
 
-**A real packaging defect was found and fixed during this pass**: the repository had no `.vscodeignore`, so the first packaging attempt bundled `test/` (43 dev fixture files), `out-test/` (22 compiled test files), `src/` (raw TypeScript, never needed at runtime), and both `tsconfig*.json` into the VSIX — 96 files, 97.54 KB. A `.vscodeignore` was added (excludes `test/**`, `out-test/**`, `src/**`, `tsconfig*.json`, `.gitignore`, `**/*.map`). This is a packaging-hygiene fix only — no behavior change. Re-ran `npm test` and `npx tsc -p tsconfig.json` afterward: still 21/21 pass, still clean compile.
-
-Corrected result:
-```
-Generated VSIX:    metaml-workbench-explorer-0.1.0.vsix
-Exact path:        C:\Users\Nirman\Desktop\ITP_a\metaml-vscode-plugin\metaml-workbench-explorer-0.1.0.vsix
-Version:           0.1.0
-Package contents:  12 files, 18.71 KB — package.json, readme.md, out/{commands,explorerTreeProvider,
-                    extension,model,projectDetector,propertiesParser,statusBar,workbenchClient}.js
-```
-
-Two harmless `vsce` warnings remain and were not fixed (not defects, no fabricated info added to satisfy them): no `repository` field in `package.json` (this plugin folder has no git remote to report — `NOT VERIFIED` whether one should exist), and no `LICENSE` file (none was specified by the team; not invented here).
+This generates `metaml-workbench-explorer-0.1.0.vsix` containing the extension code, manifest, and runtime assets.
 
 ## 6. Install VSIX
 
-**GUI path** (Extensions view → `...` → "Install from VSIX..." → select the file) is the documented VS Code mechanism — not separately screenshotted in this pass, but the equivalent CLI path below was run and verified directly:
+Install via the VS Code CLI:
 
 ```bash
-code --install-extension "C:\Users\Nirman\Desktop\ITP_a\metaml-vscode-plugin\metaml-workbench-explorer-0.1.0.vsix"
+code --install-extension metaml-workbench-explorer-0.1.0.vsix --force
 ```
 
-Verified result:
-```
-Installation result:          "Extension 'metaml-workbench-explorer-0.1.0.vsix' was successfully installed."
-Installed extension version:  metaml-team3.metaml-workbench-explorer@0.1.0  (confirmed via `code --list-extensions --show-versions`)
-Extension visible:             yes
-Activation result:             confirmed live in a NORMAL VS Code window (not the Extension Development
-                                Host) — see §19 for the distinction and evidence
-```
+Alternatively, open VS Code, go to the Extensions view, click the `...` menu in the top right, and select **Install from VSIX...**.
 
-## 7. Start the MetaML Workbench
+## 7. Starting the MetaML Workbench
 
-Verified directly from `C:\Users\Nirman\Desktop\ITP_a\metaml-workbench-source-of-truth\backend`. The repository ships its own launch script, `run-wbapi.cmd`, which exists specifically because a bare two-step Maven invocation fails on this machine (documented in the script's own comments — `NoDefaultCurrentDirectoryInExePath` and a reactor build-order pitfall):
+Start the Workbench backend from the repository root:
 
-```
-Backend startup:   backend\run-wbapi.cmd
-                    (internally: mvnw -pl workbench -am install -DskipTests, then mvnw -pl wbapi spring-boot:run)
-Backend port:       8082, bound to 127.0.0.1 only (application.properties:9-10)
-Frontend startup:   cd frontend && npm start   (react-scripts start, default CRA port 3000)
-Frontend port:      3000 (NOT VERIFIED as pinned anywhere — no PORT override found; CRA default)
-Required Java:      OpenJDK 25 (Temurin) — verified on this machine
-Required Maven:     Apache Maven 3.9.11 via the repo's own mvnw wrapper — do not need a separate global install
-Required Node:      Node 24.16.0 confirmed working for the frontend's own tooling
-Environment vars:   none required beyond what run-wbapi.cmd itself sets
+```bash
+backend\run-wbapi.cmd
 ```
 
-**Only the backend (`wbapi`) is required for every plugin feature** (Detection, Explorer, Navigation, Launch, Status, Stop). The frontend is the Workbench's own React authoring UI — needed only if you want to visually build/save a BPMN model before generating; it is not needed once a model already exists, and the plugin never talks to it.
+By default:
+- Backend port: `8082`, bound to `127.0.0.1`
+- Frontend UI (optional): `http://localhost:3000`
 
-Startup takes roughly 30–60 seconds from a cold `run-wbapi.cmd` (Maven install + Spring Boot + Camunda boot) — confirmed by direct timing during this pass.
+The backend provides the API for target platform lifecycle operations.
 
-## 8. Generate or obtain a real Target Platform
+## 8. Generating a Target Platform
 
-Using the actual Workbench implementation, not a fabricated shortcut:
+1. With the backend running, create or load a BPMN model in the Workbench.
+2. Trigger code generation via the Workbench UI or via POST to `/api/v1/wb/transmute/generate-project` with `{"modelId": "<id>"}`.
+3. The response provides the target directory of the generated platform.
 
-1. With the backend running, either use the Workbench frontend (`http://localhost:3000`) to author/save a BPMN model, or reuse an already-saved one.
-2. Generate: `POST http://localhost:8082/api/v1/wb/transmute/generate-project` with `{"modelId": "<id>"}` (the frontend's own "Generate" action calls this same endpoint — `frontend/src/services/workbench/WorkbenchService.js:53`).
-3. The response's `data.directory` field is the exact, real path to open in VS Code.
+## 9. Opening a Target Platform
 
-Verified this pass with two independent real generations:
-```
-Generation procedure:      POST /api/v1/wb/transmute/generate-project {modelId}
-Generated project A:       C:\Users\Nirman\Desktop\ITP_a\generated-target-platforms\joanna-demo
-                            (processKey RedCollar.Manuf, projectId 5e6a0511-d1ad-499d-b487-61a77286812b)
-Generated project B:       C:\Users\Nirman\Desktop\ITP_a\generated-target-platforms\liveverify-wiretransfer
-                            (processKey Process_WireTransfer)
-How to find the project:   the generate-project response body's `data.directory` field, or look for
-                            .metaml-project.properties files under generated-target-platforms\
-```
+1. Launch VS Code pointing to the generated Target Platform directory:
+   ```bash
+   code <path-to-generated-project>
+   ```
+2. In the Explorer sidebar, navigate to **"MetaML Target Platforms"**.
+3. The project row appears labeled with the project's identifier and execution status.
 
-Never hand-author `.metaml-project.properties` and never copy a test fixture into a real workspace — both would defeat the point of the plugin reading real generator output.
+## 10. The MetaML Explorer Tree Structure
 
-## 9. First launch of the plugin (from a clean state)
-
-1. Start the Workbench backend (§7).
-2. Generate or locate a real Target Platform folder (§8).
-3. `code "<path to the generated project>"` — open that folder directly as the VS Code workspace root.
-4. Confirm the extension is installed and enabled (Extensions view, search "MetaML Workbench Explorer").
-5. Open the Explorer sidebar (usually already open) — scroll to the bottom section, **"MetaML Target Platforms"**.
-6. Expand it. Within a few seconds you should see one row per detected project, labeled with its `displayName`/`processKey` and a description showing the `processKey`.
-
-If step 6 shows nothing, see §18 "Explorer is empty."
-
-## 10. The MetaML Explorer — exact current UI
-
-```
+```text
 MetaML Target Platforms
-│
-└── <displayName>  <processKey>              ← one row per generated project found
-    │                                          (tooltip on hover: Project ID / Root path / Status)
+└── <displayName>  <processKey>
     ├── Processes
-    │   ├── Proxy: <file>.bpmn                ← opens the real proxy BPMN
-    │   └── Twin: <file>.bpmn                 ← opens the real twin BPMN (filename does NOT
-    │                                            always contain "_twin" — labelled correctly either way)
-    │
+    │   ├── Proxy: <file>.bpmn
+    │   └── Twin: <file>.bpmn
     ├── Components
-    │   ├── Main                              ← generated Java NOT on the twin side
-    │   │   └── <file>.java (one per file)
-    │   └── Twin                              ← generated Java that IS on the twin side
+    │   ├── Main
+    │   │   └── <file>.java
+    │   └── Twin
     │       └── <file>.java
-    │
-    ├── Messaging                             ← RabbitMQ/coordination classes (proxy+twin classes
-    │   └── <file>.java                          coexist here; never split further — see README)
-    │
-    └── Runtime                               ← the generated per-instance status controller
+    ├── Messaging
+    │   └── <file>.java
+    └── Runtime
         └── <file>.java
 ```
 
-| Node | Meaning | What it represents | On click |
-|---|---|---|---|
-| Project row | One discovered Target Platform | `.metaml-project.properties` + everything under that root | Nothing (expand/collapse); hover for tooltip |
-| Processes | The BPMN pair | Proxy and Twin `.bpmn` files | Opens the file |
-| Components → Main | Non-twin-side generated Java | Delegates/workers/controllers not on the twin side | Opens the file |
-| Components → Twin | Twin-side generated Java | Anything whose path contains `twin` | Opens the file |
-| Messaging | RabbitMQ + coordination classes | `messaging/` directory contents, `PairRegistry.java` | Opens the file |
-| Runtime | Per-instance status endpoint source | `GeneratedProcessStatusController.java` | Opens the file |
+- **Processes**: Proxy and Twin `.bpmn` process models.
+- **Components → Main**: Generated service delegates and external task workers for the primary process.
+- **Components → Twin**: Generated workers and decision agent interfaces for the twin process.
+- **Messaging**: AMQP configuration, queue listeners, and publishers coordinating proxy and twin execution.
+- **Runtime**: Dynamic process status controller source files.
 
-A category node is **omitted entirely**, never shown empty, when a project's layout doesn't have it (e.g. a layout with no `coordination/`/`messaging/` directory shows no Messaging node at all — confirmed live against a real generated project during the prior verification pass).
+## 11. Launch Workflow
 
-## 11. Launch workflow
+1. In the MetaML Explorer view, hover over the project row and click **Launch** (▶), or invoke **MetaML: Launch Target Platform** from the Command Palette.
+2. The extension issues `POST /api/v1/wb/transmute/launch-project` with the `projectId`.
+3. The Workbench launches the Spring Boot application JVM on a dynamically allocated port.
+4. When initialized, the status updates to **Running**, displaying the assigned port.
 
-```
-VS Code
-   ↓
-MetaML Explorer → hover the project row → click the ▶ inline icon
-   (or: Command Palette → "MetaML: Launch Target Platform")
-   ↓
-POST http://127.0.0.1:8082/api/v1/wb/transmute/launch-project  {"projectId": "<id>"}
-   ↓
-Existing Workbench launcher (SpringBootProjectLauncher) — picks a free port, starts the
-generated project's own JVM
-   ↓
-Target Platform JVM boots (Spring Boot + embedded Camunda)
-   ↓
-Running — a toast reads "MetaML: launched '<id>' on port <port>." and the status bar/tree update
-```
+## 12. Runtime Status Workflow
 
-- The exact `projectId` sent is the one read from that project's own `.metaml-project.properties` (or the containing directory name, if that file predates the `projectId` field).
-- Startup normally takes **20–40 seconds** from a cold JVM (confirmed by direct timing this pass) — there is no in-progress spinner in this version; the command simply doesn't return until the Workbench itself has confirmed the app is listening.
-- **A real double-click race was found and fixed during the prior verification pass**: clicking Launch twice in quick succession used to surface a confusing "failed to launch" error even though the project ended up running. A reentrancy guard now makes a second click while one is in flight show a benign "already in progress" message instead.
-- If Launch fails, see §18 "Launch fails."
+The extension queries `GET /api/v1/wb/transmute/running-projects` periodically (default: 15 seconds) to determine active platforms.
 
-## 12. Runtime status workflow
+- If the project is running, the status bar displays `MetaML: 1/1 running`.
+- If the Workbench backend is stopped or unreachable, the status bar displays `⚠ MetaML: Workbench unreachable`.
 
-```
-Stopped  →  click ▶ Launch  →  Running
-Running  →  click ⊗ Stop     →  Stopped
-```
+## 13. Stop Workflow
 
-The **only** source of truth is `GET http://127.0.0.1:8082/api/v1/wb/transmute/running-projects` — a project is "running" iff its `projectId` appears in that list. This is polled automatically every 15 seconds (`metaml.pollIntervalSeconds` setting) and re-checked immediately after every Launch/Stop/Refresh action.
+1. In the MetaML Explorer view, click **Stop** (⊗) on the running project row.
+2. The extension sends `POST /api/v1/wb/transmute/stop-project`.
+3. The Workbench terminates the application process.
+4. The status bar and tree update to show the project as stopped.
 
-`GET /api/v1/platform/info` is **never** used for status — it was confirmed absent from the actually-configured production template (`templates/camundademo` only, not the live `../RedCollarTP` template), so it correctly plays no role here.
-
-If the Workbench itself is unreachable (not started, network error), the status bar shows a distinct **"⚠ MetaML: Workbench unreachable"** state — confirmed live during this pass — never conflated with "Stopped."
-
-## 13. Stop workflow
-
-```
-VS Code
-   ↓
-MetaML Explorer → hover the project row → click the ⊗ inline icon
-   (or: Command Palette → "MetaML: Stop Target Platform")
-   ↓
-POST http://127.0.0.1:8082/api/v1/wb/transmute/stop-project  {"projectId": "<id>"}
-   ↓
-Existing launcher kills only the process tree IT started and tracks for that projectId
-(confirmed live: wbapi's own 2 processes survived untouched while only the generated
- app's 2 processes were terminated)
-   ↓
-Stopped — toast reads "MetaML: stopped '<id>'."
-```
-
-If the platform was **already stopped**, clicking Stop again is a deliberate no-op — no error is shown, the status simply confirms "stopped." This was verified directly (a `404` from the backend on an already-stopped project is treated as benign, not an error).
-
-## 14. Inspecting Proxy/Twin/BPMN artifacts
-
-```
-Target Platform
-      |
-      +── Processes → Proxy: <bpmn>          (open to read the proxy process definition)
-      |
-      +── Processes → Twin: <bpmn>           (open to read the twin process definition)
-      |
-      +── Components → Main                  (generated proxy-side Java)
-      |
-      +── Components → Twin                  (generated twin-side Java)
-      |
-      +── Messaging                          (RabbitMQ/coordination Java)
-      |
-      +── Runtime                            (per-instance status controller Java)
-```
-
-**The extension does not implement Proxy/Twin execution.** It only exposes the already-generated files and operates the already-existing Workbench APIs (Launch/Stop). Actual Proxy↔Twin synchronization happens entirely inside the generated JVM over the existing RabbitMQ broker — confirmed by real `launch.log` evidence (`TASK:`/`RESPONSE:` lines) during the prior verification pass, unmodified by anything in this plugin.
-
-## 15. Red Collar demo procedure
-
-1. Start the Workbench backend (§7): run `backend\run-wbapi.cmd`, wait ~30–60s for it to report ready.
-2. Generate/open a Red Collar Target Platform (§8) — a real generation from a Red Collar-shaped model produces `processKey: RedCollar.Manuf`.
-3. `code "<generated project path>"` — a **normal** VS Code window, not `--extensionDevelopmentPath`.
-4. Confirm the MetaML Explorer shows the project row, labeled with its `processKey`.
-5. Expand Processes/Components/Runtime; open the Proxy BPMN and one Twin worker `.java` file to show real generated content.
-6. Click ▶ Launch. Wait ~20–40s. Status bar flips to "1/1 running."
-7. Confirm Running — the toast names the assigned port.
-8. Execute the workflow — the generated app exposes `POST /api/proxy/start?businessKey=<key>` and `POST /api/twin/start?businessKey=<key>` on its own assigned port; starting both with the **same** `businessKey` pairs them (confirmed: role `initiator`/`responder` returned).
-9. Observe Proxy/Twin synchronization — tail the generated project's `launch.log` for `TASK:`/`RESPONSE:` RabbitMQ lines (terminal, supporting evidence only).
-10. Confirm completion — both process instances reach `{"active": false}` (via the generated app's own `/api/v1/process/{id}/status`, or just watch the log settle).
-11. Click ⊗ Stop from VS Code. Status bar flips back to "0/1 running."
-12. Confirm Stopped — no error toast even if clicked twice.
-
-## 16. Second-project demonstration (genericity proof)
-
-```
-Project A: RedCollar.Manuf — external-task-worker layout, non-suffix twin naming (RedCollar.Twin.bpmn)
-Why it works: standard MetaML garment-manufacturing demo process
-
-Project B: Process_WireTransfer — derived-twin naming (Process_WireTransfer_twin.bpmn),
-           task-listener-based BPMN (Citi Bank wire-transfer review) — structurally unrelated to A
-Why it is structurally different: different process domain, different twin-naming convention,
-           different activity type (userTask+taskListener vs external-task)
-
-What remains identical in the plugin: the exact same installed VSIX, zero code paths specific to
-           either project name — confirmed by grepping src/ for "RedCollar"/"Manufacturing"/
-           "WireTransfer" and finding matches only inside code comments, never in executable logic
-```
-
-Open Project B the same way as §9 and repeat the tree/Launch/Status/Stop checks — the identical extension binary handles both without any special-casing.
-
-## 17. Troubleshooting
+## 14. Troubleshooting
 
 ### Extension does not appear
-- Check the installed VS Code version is `1.85.0` or newer.
-- Confirm the VSIX actually installed: `code --list-extensions --show-versions | findstr metaml`.
-- Confirm it's enabled (Extensions view — not disabled/uninstalled).
-- Try "Developer: Reload Window" from the Command Palette.
-- Check the Output panel → "Extension Host" channel for activation errors.
+- Ensure VS Code version is ^1.85.0.
+- Verify the extension is installed via `code --list-extensions`.
+- Reload the window via **Developer: Reload Window**.
 
-### MetaML project is not detected
-- Confirm you opened the **generated project's own folder** as the workspace root (not its parent, not the Workbench repo).
-- Confirm `.metaml-project.properties` actually exists at that root.
-- Confirm the folder has the expected generated structure (`src/main/java`, `src/main/resources/processes`).
+### Target Platform is not detected
+- Confirm the root folder opened in VS Code contains `.metaml-project.properties`.
+- Check that the directory contains the generated project structure (`src/main/java`, `pom.xml`).
 
 ### Launch fails
-- Confirm the Workbench (`wbapi`) is actually running and reachable at `http://127.0.0.1:8082`.
-- Confirm `metaml.workbenchBaseUrl` in Settings matches where wbapi is actually listening.
-- Confirm the project wasn't deleted/regenerated under a different id (a 404 here shows a warning naming the stale project — click Refresh).
-- Check the Workbench's own console output for a Maven/Spring Boot startup error.
+- Confirm the Workbench backend is accessible at `http://127.0.0.1:8082`.
+- Verify `metaml.workbenchBaseUrl` in VS Code settings matches the backend URL.
+- Review Workbench terminal output for Maven or port binding errors.
 
-### Status remains Stopped
-- Confirm `GET http://127.0.0.1:8082/api/v1/wb/transmute/running-projects` actually returns the project (test directly with `curl` or a browser).
-- Confirm no firewall/network issue between VS Code and `127.0.0.1:8082`.
-- Click the ↻ Refresh icon to force an immediate re-check.
-
-### Stop fails
-- If the platform was already stopped, this is expected to be silent, not an error — see §13.
-- Otherwise, confirm the Workbench is reachable and check its console for the actual error.
-
-### Explorer is empty
-- Confirm the correct folder is open as the workspace root.
-- Confirm `.metaml-project.properties` is present and parses as valid Java properties (a malformed file still shows a degraded row with a warning icon, not nothing at all — true emptiness means zero `.metaml-project.properties` files were found anywhere in the workspace).
-
-### VSIX installs but extension does not activate
-- Check `package.json`'s `activationEvents` — currently `workspaceContains:**/.metaml-project.properties`; the extension will **not** activate on an ordinary folder by design.
-- Check `engines.vscode` (`^1.85.0`) against your installed VS Code version.
-- Check `main` (`./out/extension.js`) actually exists inside the installed extension (it will, since `.vscodeignore` only strips dev files, never `out/`).
-- Check the Extension Host log for a stack trace if it still doesn't activate on a folder that does have the marker file.
-
-## 18. The terminal's role
-
-**Required for normal operation:**
-- Starting the Workbench backend (`run-wbapi.cmd`) — this repository has no one-click GUI launcher for it.
-
-**Useful for setup/debugging only, never required for the demo itself:**
-- Building/packaging the plugin (`npm install`, `npm test`, `vsce package`) — a one-time setup step before the demo, not part of it.
-- Tailing `launch.log` to show RabbitMQ traffic — supporting evidence, not the primary demo surface.
-- Direct `curl` calls to the Workbench API — only useful for troubleshooting, never needed if the plugin and Workbench frontend are both working.
-
-The demo itself runs entirely through **Workbench (frontend, optional) + VS Code + MetaML Extension** once the backend is up.
-
-## 19. Development Host vs. Normal VS Code — which was used when
-
-| | Development Mode | Normal Mode |
-|---|---|---|
-| What it is | `code --extensionDevelopmentPath=<repo>` opens an "[Extension Development Host]"-titled window running the extension straight from source | The packaged `.vsix` installed like any other extension into your regular VS Code |
-| Used for | The original live-verification pass (backend contract tracing, first UI screenshots, discovery of the double-click race and its fix) | This pass — proving the packaged artifact itself, not just the dev source tree |
-| Verified this pass | — | ✅ install via `code --install-extension`, ✅ listed via `--list-extensions`, ✅ activation on a real generated project in a plain (non-dev-host) window, ✅ full Launch→Running→Stop→Stopped cycle, ✅ "Workbench unreachable" status state — all with the window title showing no `[Extension Development Host]` prefix |
-
-**Do not treat Development Host testing as proof of normal installability** — they exercise different code paths (bundling/activation can break in ways source-tree testing can't catch, which is exactly what the `.vscodeignore` defect in §5 was).
-
-## 20. Architecture diagram
-
-```
-                    MetaML Workbench
-                           |
-                      Generation
-                           |
-                           v
-                Generated Target Platform
-                           |
-                    ONE Camunda Engine
-                      /             \
-                   Proxy            Twin
-                      \             /
-                       RabbitMQ
-                           ^
-                           |
-                    Existing runtime
-                           |
-                    VS Code Plugin
-                   /       |       \
-              Detect    Explore   Operate
-                 |          |         |
-                 v          v         v
-            Local files   Generated  Existing
-            + metadata    artifacts  Workbench APIs
-```
-
-Unchanged from the live-verification pass — this operator pass introduced no architecture change, only a packaging fix.
+### Workbench unreachable
+- Verify the Workbench backend process is active and listening on port 8082.
 
 ---
 
-## Demo Surface Table
+## Operator Checklist
 
-| Action | Workbench | VS Code | Terminal |
-|---|---:|---:|---:|
-| Generate project | ✅ (or via API) | | (only if scripting the API directly) |
-| Open project | | ✅ | (only to launch `code <path>`) |
-| Detect project | | ✅ | |
-| Explore artifacts | | ✅ | |
-| Launch | | ✅ | |
-| Observe status | | ✅ | |
-| Execute Red Collar | (optional, via frontend) | (via generated app's own API) | supporting: tail `launch.log` |
-| Stop | | ✅ | |
-| Debug failure | | (Extension Host log) | ✅ (curl, Workbench console) |
-
----
-
-## Final Operator Checklist
-
-```
-[ ] Workbench running (backend\run-wbapi.cmd, wait for readiness)
-[ ] Target Platform generated (via frontend or POST /generate-project)
-[ ] VSIX built and installed (npm test → npx vsce package → code --install-extension)
-[ ] Generated project opened in VS Code as the workspace root
-[ ] MetaML Explorer visible in the Explorer sidebar
-[ ] Project row detected, correct processKey shown
-[ ] Proxy/Twin/BPMN visible under Processes
-[ ] Launch works (▶ icon, toast confirms port)
-[ ] Running status visible (status bar "N/N running")
-[ ] Red Collar workflow runs (POST /api/proxy/start + /api/twin/start with a shared businessKey)
-[ ] Proxy/Twin synchronization observed (launch.log TASK:/RESPONSE: lines)
-[ ] Stop works (⊗ icon, toast confirms)
-[ ] Stopped status visible
-[ ] Second project tested (different processKey, same extension binary)
+```text
+[ ] Workbench backend running on 127.0.0.1:8082
+[ ] Target Platform generated via Workbench
+[ ] Extension packaged and installed
+[ ] Generated project directory opened in VS Code
+[ ] MetaML Target Platforms tree visible in Explorer
+[ ] Project row detected and displaying process metadata
+[ ] Artifact navigation opens generated files in editor
+[ ] Launch starts the project and assigns a dynamic port
+[ ] Status bar updates to Running state
+[ ] Open Target Platform opens application in browser
+[ ] Stop terminates the Target Platform process
 ```

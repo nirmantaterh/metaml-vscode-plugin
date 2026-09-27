@@ -254,19 +254,26 @@ test("concurrency guard properly tracks busy project IDs", () => {
 });
 
 // 13. URL resolution with dynamic port
-test("resolveTargetPlatformUrl constructs correct browser URL for valid port", () => {
-    const url = resolveTargetPlatformUrl(8090);
-    assert.equal(url, "http://127.0.0.1:8090/");
+test("resolveTargetPlatformUrl preserves backend URLs exactly", () => {
+    assert.equal(
+        resolveTargetPlatformUrl("https://manufacturing.example.com/metaml", 64759),
+        "https://manufacturing.example.com/metaml"
+    );
+    assert.equal(
+        resolveTargetPlatformUrl("https://tp.acme.internal:9443/runtime/platform", 64759),
+        "https://tp.acme.internal:9443/runtime/platform"
+    );
+});
 
-    const customHostUrl = resolveTargetPlatformUrl(9001, "localhost");
-    assert.equal(customHostUrl, "http://localhost:9001/");
+test("resolveTargetPlatformUrl falls back to localhost for a valid legacy port", () => {
+    assert.equal(resolveTargetPlatformUrl(undefined, 64759), "http://127.0.0.1:64759/");
 });
 
 // 14. Missing or invalid port URL resolution
-test("resolveTargetPlatformUrl returns undefined for missing or non-positive port", () => {
-    assert.equal(resolveTargetPlatformUrl(undefined), undefined);
-    assert.equal(resolveTargetPlatformUrl(0), undefined);
-    assert.equal(resolveTargetPlatformUrl(-1), undefined);
+test("resolveTargetPlatformUrl returns undefined when no usable URL exists", () => {
+    assert.equal(resolveTargetPlatformUrl(undefined, undefined), undefined);
+    assert.equal(resolveTargetPlatformUrl(undefined, 0), undefined);
+    assert.equal(resolveTargetPlatformUrl(undefined, -1), undefined);
 });
 
 // 15. State-aware context value formatting

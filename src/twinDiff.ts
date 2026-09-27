@@ -1,8 +1,4 @@
-// Pure comparison helper, deliberately free of any `vscode` import (see model.ts) so it can be
-// unit tested directly without an Extension Host. Used by explorerTreeProvider.ts to decide
-// whether a background-refetched Twin Processes list actually differs from what is already
-// cached/rendered, so the "Twin Processes" tree section only re-renders when there is real new
-// data - never destructively on every poll tick regardless of content.
+// Compares twin process snapshots to prevent unnecessary tree re-renders across poll cycles.
 
 import { TwinProcessRecord } from "./model";
 
@@ -26,24 +22,14 @@ function activityLinksEqual(
 }
 
 /**
- * Stable, deterministic ordering for a Twin Process list, keyed by twin id. The backend has no
- * documented ordering guarantee for its Twin Processes response, so relying on "whatever order
- * the response happened to arrive in" is what let a purely cosmetic reordering (same twins, same
- * data, different order) look like a real change - reordering the rendered tree underneath
- * whatever the user was doing, on every poll-driven background refresh, even when nothing about
- * the twins themselves had changed.
+ * Sorts twin processes deterministically by twin ID to ensure stable tree rendering.
  */
 export function sortTwinProcesses(twins: TwinProcessRecord[]): TwinProcessRecord[] {
     return [...twins].sort((a, b) => a.id.localeCompare(b.id));
 }
 
 /**
- * True when two Twin Process snapshots are equivalent for display purposes (same twins, same
- * status, same connected activities) - independent of the order either list arrived in. Field-by-
- * field comparison, not reference or JSON equality, so a re-fetch that returns identical data
- * under a new array/object identity (or a merely reordered one) is still correctly treated as
- * "unchanged". Callers that render/cache the list should use sortTwinProcesses() so the ordering
- * this treats as equivalent is also what's actually displayed - see explorerTreeProvider.ts.
+ * Returns true if two twin process lists contain equivalent items, statuses, and links.
  */
 export function twinProcessListsEqual(
     a: TwinProcessRecord[] | undefined,

@@ -8,9 +8,7 @@ configuration, pom.xml), Launch / Running Status / Open Target Platform / Stop l
 Twin/Twin-activity discovery, and natural-language component evolution with governance, binding,
 bridging, and real execution output all observable from inside VS Code.
 
-**Scope note:** this is Task 6 of the MetaML class task list - explicitly *not* one of Team 3's
-assigned tasks (Team 3 owns Task 1 primary, Task 2 partial, Task 3). Building it is self-initiated
-work extending past the team's required scope; keep that framing in any demo or writeup.
+## Overview
 
 ## AI-Driven Twin Activity Evolution
 

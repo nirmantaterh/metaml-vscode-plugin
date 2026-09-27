@@ -3,11 +3,7 @@ import * as assert from "node:assert/strict";
 import { projectSnapshotsEqual, ProjectSnapshot } from "../src/projectDiff";
 import { DiscoveredProject } from "../src/model";
 
-// Regression coverage for the invariant behind the explorerTreeProvider.ts poll-refresh fix:
-// two poll ticks that discover the same projects with the same status/port (even reported in a
-// different order - real filesystem/backend enumeration order is not guaranteed stable) must be
-// recognized as "unchanged" so the tree is never unnecessarily rebuilt on every poll tick,
-// reshuffling rows out from under an in-progress user interaction.
+// Verifies project discovery snapshots with identical items in different order are treated as equal.
 
 function project(overrides: Partial<DiscoveredProject["identity"]> = {}): DiscoveredProject {
     return {
@@ -29,12 +25,14 @@ function project(overrides: Partial<DiscoveredProject["identity"]> = {}): Discov
 function snapshot(
     projects: DiscoveredProject[],
     status: Array<[string, "running" | "stopped" | "unknown"]> = [],
-    ports: Array<[string, number]> = []
+    ports: Array<[string, number]> = [],
+    targetPlatformUrls: Array<[string, string]> = []
 ): ProjectSnapshot {
     return {
         projects,
         statusByProjectId: new Map(status),
         portByProjectId: new Map(ports),
+        targetPlatformUrlByProjectId: new Map(targetPlatformUrls),
     };
 }
 
@@ -52,15 +50,21 @@ test("projectSnapshotsEqual is order-independent across the project list", () =>
     assert.equal(projectSnapshotsEqual(a, b), true);
 });
 
-test("projectSnapshotsEqual detects a genuine status change", () => {
+test("projectSnapshotsEqual detects a status change", () => {
     const a = snapshot([project()], [["project-1", "running"]]);
     const b = snapshot([project()], [["project-1", "stopped"]]);
     assert.equal(projectSnapshotsEqual(a, b), false);
 });
 
-test("projectSnapshotsEqual detects a genuine port change", () => {
+test("projectSnapshotsEqual detects a port change", () => {
     const a = snapshot([project()], [["project-1", "running"]], [["project-1", 8080]]);
     const b = snapshot([project()], [["project-1", "running"]], [["project-1", 8081]]);
+    assert.equal(projectSnapshotsEqual(a, b), false);
+});
+
+test("projectSnapshotsEqual detects a Target Platform URL refresh", () => {
+    const a = snapshot([project()], [["project-1", "running"]], [["project-1", 8080]], [["project-1", "https://tp.acme.internal/runtime"]]);
+    const b = snapshot([project()], [["project-1", "running"]], [["project-1", 8080]], [["project-1", "https://tp.acme.internal/new-runtime"]]);
     assert.equal(projectSnapshotsEqual(a, b), false);
 });
 

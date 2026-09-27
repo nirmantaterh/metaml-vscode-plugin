@@ -1,11 +1,6 @@
-// Thin HTTP client over Workbench endpoints that already exist - this adds no backend capability.
-// The Workbench binds to 127.0.0.1 with permitAll() and CSRF disabled, so no credentials are needed
-// or possible from a local client. Uses the extension host's built-in fetch, so no HTTP dependency.
-//
-// Running/Stopped is derived from running-projects membership, not from /platform/info - that
-// endpoint only exists in the camundademo template, not in a real generated project.
+// HTTP client communicating with local Workbench REST API endpoints using the extension host fetch API.
 
-import { AgentDecisionRecord, ComponentCandidateRecord, GeneratedProjectInfo, LaunchedProject, ProcessModelSummary, TwinActivityExecutionStateRecord, TwinProcessRecord, WorkbenchResult } from "./model";
+import { AgentDecisionRecord, CapabilityGapRecommendationRecord, CapabilityGapRecord, ComponentCandidateRecord, GeneratedProjectInfo, LaunchedProject, ProcessModelSummary, TwinActivityExecutionStateRecord, TwinProcessRecord, WorkbenchResult } from "./model";
 
 const PATHS = {
     generate: "/api/v1/wb/transmute/generate-project",
@@ -21,6 +16,9 @@ const PATHS = {
     integrationClaim: "/api/v1/wb/transmute/integration-claim",
     agents: "/api/v1/wb/transmute/agents",
     bridge: "/api/v1/wb/transmute/bridge",
+    // MetaML Scope 6, Phase 6. Mirrors WorkbenchUrlMapping.CAPABILITY_GAPS - not under /wb, since
+    // the backend already exposes this as its own top-level boundary (CapabilityGapController).
+    capabilityGaps: "/api/v1/capability-gaps",
 } as const;
 
 
@@ -40,11 +38,7 @@ export class WorkbenchClient {
         return this.postJson<LaunchedProject>(PATHS.launch, { projectId });
     }
 
-    /**
-     * Note on 404: a 404 here means "no running generated project with this id" - i.e. it was
-     * already stopped. Callers (commands.ts) must treat that as a benign, already-satisfied
-     * request, not surface it as an error. See ApiResponse's `data: false` on this specific path.
-     */
+    /** Treats 404 as benign (project already stopped), returning { ok: true, data: false }. */
     async stopProject(projectId: string): Promise<WorkbenchResult<boolean>> {
         return this.postJson<boolean>(PATHS.stop, { projectId });
     }
@@ -57,10 +51,7 @@ export class WorkbenchClient {
         return this.getJson<ProcessModelSummary[]>(PATHS.summaries);
     }
 
-    // The only way a Twin comes into existence - every other Twin call here acts on one that already
-    // exists. Distinct from launchProject, which starts the generated app and creates no Twin.
-    // No duplicate guard server-side: each call yields another independent Twin, so this is only ever
-    // invoked from an explicit user action.
+    // Starts a new TwinProcess instance for the model; distinct from launching target harness app.
     async launchTwinProcess(modelId: string): Promise<WorkbenchResult<TwinProcessRecord>> {
         return this.postJson<TwinProcessRecord>(PATHS.launchTwin, { modelId });
     }
@@ -71,11 +62,7 @@ export class WorkbenchClient {
         return this.getJson<TwinProcessRecord[]>(`${PATHS.twins}?modelId=${encoded}`);
     }
 
-    // POST /api/v1/wb/transmute/integration-claim - claims an activity for component integration so
-    // the backend's auto-bridge holds the twin at it instead of autonomously running its default
-    // component the moment the original process reaches it. Must be called BEFORE the slow part of
-    // the AI flow (inference + human confirmation), because the auto-bridge fires the instant the
-    // activity is reached - there is no grace period to race. Released by the evolve that follows.
+    // Claims activity before agent inference to prevent auto-bridge from advancing default components.
     async requestComponentIntegration(
         twinProcessId: string,
         activityId: string,
@@ -88,11 +75,7 @@ export class WorkbenchClient {
         return this.postJson<TwinProcessRecord>(PATHS.integrationClaim, body);
     }
 
-    // POST /api/v1/wb/transmute/evolve - binds agentType to twin activity after governance check.
-    // activityInstanceId is optional (Scope 6 identity fix): when supplied, it targets one
-    // specific runtime sibling of a parallel multi-instance activity (WorkbenchController routes
-    // to evolveActivity's 4-argument overload); omitted, existing single-instance behavior is
-    // unchanged byte-for-byte - the field is only added to the request body when present.
+    // Binds agentType to activity; optional activityInstanceId targets parallel multi-instance siblings.
     async evolveActivity(
         twinProcessId: string,
         activityId: string,
@@ -107,10 +90,8 @@ export class WorkbenchClient {
     }
 
     // POST /api/v1/wb/transmute/connect - creates an ActivityLink between an original-process
-    // activity and a twin-process activity, enabling subsequent evolve/bridge operations on it.
-    // The backend (WorkbenchServiceImpl#connectActivity) validates both activity IDs against their
-    // respective process definitions and enforces a one-to-one mapping. By convention, twin activity
-    // IDs match original activity IDs (see EvolvePage.js#handleConnect, TwinModelGenerator).
+    // activity and a twin-process activity. The backend validates both activity IDs against
+    // their respective process definitions and enforces a one-to-one mapping.
     async connectActivity(
         twinProcessId: string,
         originalActivityId: string,
@@ -128,22 +109,15 @@ export class WorkbenchClient {
         return this.getJson<ComponentCandidateRecord[]>(PATHS.agents);
     }
 
-    // Advances one Twin activity explicitly, outside AutoBridgeTrigger's listener. Both ids are path
-    // variables and the handler takes no body; the empty object only satisfies postJson's signature.
-    //
-    // A 200 proves the bridge request was ACCEPTED, never that the executor ran: the backend advances
-    // the twin regardless of the AgentDecision it returns, and a failure in that step is logged onto
-    // the twin's event log rather than reflected here. See commands.ts#bridgeActivity.
+    // Advances one Twin activity explicitly, outside AutoBridgeTrigger's listener.
+    // A 200 response indicates the bridge request was accepted by the backend.
     async bridgeActivity(twinProcessId: string, activityId: string): Promise<WorkbenchResult<AgentDecisionRecord>> {
         const encodedTwin = encodeURIComponent(twinProcessId);
         const encodedActivity = encodeURIComponent(activityId);
         return this.postJson<AgentDecisionRecord>(`${PATHS.bridge}/${encodedTwin}/${encodedActivity}`, {});
     }
 
-    // GET /api/v1/wb/transmute/twin/{twinProcessId}/activity/{activityId}/execution - read-only
-    // snapshot of what the bound ComponentExecutor has actually produced for this activity, if
-    // anything (WorkbenchService#getActivityExecutionState). Never mutates twin/process state -
-    // safe to call repeatedly, including for polling right after bridgeActivity.
+    // Read-only query returning component execution evidence; safe for polling after activity bridging.
     async getActivityExecutionState(
         twinProcessId: string,
         activityId: string
@@ -152,6 +126,60 @@ export class WorkbenchClient {
         const encodedActivity = encodeURIComponent(activityId);
         return this.getJson<TwinActivityExecutionStateRecord>(
             `${PATHS.twin}/${encodedTwin}/activity/${encodedActivity}/execution`
+        );
+    }
+
+    // ---- MetaML Scope 6, Phase 6: the CapabilityGap lifecycle boundary. Every method here is a
+    // thin pass-through to the existing backend endpoints (CapabilityGapController) - no new
+    // client-side evolution or selection logic, only the HTTP calls the P6 command flow chains
+    // together (list/get -> recommend -> approve -> bind -> bridge, same as the rest of this
+    // client). ----
+
+    // GET /api/v1/capability-gaps?tenantId=... - lists gaps, optionally scoped to a tenant.
+    async listCapabilityGaps(tenantId?: string): Promise<WorkbenchResult<CapabilityGapRecord[]>> {
+        const suffix = tenantId ? `?tenantId=${encodeURIComponent(tenantId)}` : "";
+        return this.getJson<CapabilityGapRecord[]>(`${PATHS.capabilityGaps}${suffix}`);
+    }
+
+    async getCapabilityGap(gapId: string): Promise<WorkbenchResult<CapabilityGapRecord>> {
+        return this.getJson<CapabilityGapRecord>(`${PATHS.capabilityGaps}/${encodeURIComponent(gapId)}`);
+    }
+
+    // POST .../{gapId}/recommend - OPEN -> RECOMMENDED. Runs the existing, deterministic,
+    // CapabilitySatisfaction-backed recommender against the live catalog; this is the
+    // catalog-constrained candidate set an AI decision is built from (section 4), not a second
+    // selection mechanism.
+    async recommendCapabilityGap(gapId: string): Promise<WorkbenchResult<CapabilityGapRecommendationRecord>> {
+        return this.postJson<CapabilityGapRecommendationRecord>(
+            `${PATHS.capabilityGaps}/${encodeURIComponent(gapId)}/recommend`,
+            {}
+        );
+    }
+
+    // POST .../{gapId}/approve?tenantId=... - RECOMMENDED -> APPROVED (or REJECTED/pending
+    // approval), through the existing governance/PolicyDecisionEngine/ApprovalService gate.
+    async approveCapabilityGap(gapId: string, tenantId: string): Promise<WorkbenchResult<AgentDecisionRecord>> {
+        return this.postJson<AgentDecisionRecord>(
+            `${PATHS.capabilityGaps}/${encodeURIComponent(gapId)}/approve?tenantId=${encodeURIComponent(tenantId)}`,
+            {}
+        );
+    }
+
+    // POST .../{gapId}/reject?reason=... - RECOMMENDED -> REJECTED, for an explicit human decline.
+    async rejectCapabilityGap(gapId: string, reason?: string): Promise<WorkbenchResult<CapabilityGapRecord>> {
+        const suffix = reason ? `?reason=${encodeURIComponent(reason)}` : "";
+        return this.postJson<CapabilityGapRecord>(`${PATHS.capabilityGaps}/${encodeURIComponent(gapId)}/reject${suffix}`, {});
+    }
+
+    // POST .../{gapId}/bind - APPROVED -> BOUND. Passing confirmedProviderId carries an
+    // AI-recommended, human-confirmed provider id into the existing bind lifecycle step; the
+    // backend independently re-validates it against the live catalog and CapabilitySatisfaction
+    // before ever binding (section 7) - omitting it falls back to the backend's own deterministic
+    // recommender-driven bind, unchanged.
+    async bindCapabilityGap(gapId: string, confirmedProviderId?: string): Promise<WorkbenchResult<AgentDecisionRecord>> {
+        return this.postJson<AgentDecisionRecord>(
+            `${PATHS.capabilityGaps}/${encodeURIComponent(gapId)}/bind`,
+            confirmedProviderId ? { confirmedProviderId } : {}
         );
     }
 
@@ -178,10 +206,9 @@ export class WorkbenchClient {
     }
 
     private async toResult<T>(response: Response): Promise<WorkbenchResult<T>> {
-        // Every endpoint in scope always returns a JSON ApiResponse body, including on 404/400/500
-        // (message carries e.getMessage(), data carries whatever the failure path set - e.g.
-        // `false` for a stop-project 404). We surface the raw body on failure too, since callers
-        // (e.g. stop's 404/false case) need to distinguish "not found" from a genuine 500.
+        // Every endpoint returns a JSON ApiResponse body, including on 404/400/500
+        // (message carries error details, data carries payload if present).
+        // Raw body is returned on failure so callers can inspect error status codes.
         let envelope: ApiResponseEnvelope<T>;
         try {
             envelope = (await response.json()) as ApiResponseEnvelope<T>;

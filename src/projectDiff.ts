@@ -1,8 +1,4 @@
-// Pure comparison helper, deliberately free of any `vscode` import (see model.ts) so it can be
-// unit tested directly without an Extension Host. Used by explorerTreeProvider.ts's update() to
-// decide whether a poll-driven discovery/status snapshot actually differs from the last one
-// rendered, so the tree only fires a refresh when there is real new data - never unconditionally
-// on every poll tick (default every 15s, see extension.ts) regardless of content.
+// Extension-free comparison helper used by tree provider to avoid spurious re-renders.
 
 import { DiscoveredProject, RunStatus } from "./model";
 
@@ -10,6 +6,7 @@ export interface ProjectSnapshot {
     projects: DiscoveredProject[];
     statusByProjectId: Map<string, RunStatus>;
     portByProjectId: Map<string, number>;
+    targetPlatformUrlByProjectId: Map<string, string>;
 }
 
 function identitySignature(p: DiscoveredProject): string {
@@ -25,11 +22,7 @@ function identitySignature(p: DiscoveredProject): string {
 }
 
 /**
- * True when two poll snapshots would render an equivalent tree: same set of projects (by
- * identity, order-independent), same status per project, same port per project. Deliberately
- * does not compare `processes`/`components` (the on-disk file buckets) - those only change via
- * an actual file create/change/delete, which is already handled separately by extension.ts's
- * filesystem watchers triggering their own refresh(), not by this periodic status poll.
+ * Returns true if two project snapshots contain equivalent identities, statuses, and ports.
  */
 export function projectSnapshotsEqual(a: ProjectSnapshot, b: ProjectSnapshot): boolean {
     if (a.projects.length !== b.projects.length) {
@@ -56,6 +49,9 @@ export function projectSnapshotsEqual(a: ProjectSnapshot, b: ProjectSnapshot): b
             return false;
         }
         if (a.portByProjectId.get(id) !== b.portByProjectId.get(id)) {
+            return false;
+        }
+        if (a.targetPlatformUrlByProjectId.get(id) !== b.targetPlatformUrlByProjectId.get(id)) {
             return false;
         }
     }

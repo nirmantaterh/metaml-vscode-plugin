@@ -3,11 +3,7 @@ import * as assert from "node:assert/strict";
 import { twinProcessListsEqual } from "../src/twinDiff";
 import { TwinProcessRecord } from "../src/model";
 
-// Regression coverage for the invariant behind the explorerTreeProvider.ts poll-refresh fix:
-// a background twin re-fetch that returns identical data must be recognized as "unchanged" so
-// the "Twin Processes" tree section is never destructively rebuilt (and any Twin Activity row a
-// user is mid-interaction with, e.g. right-clicking Task_KYC, never disappears) when nothing
-// about the underlying twins actually changed between two poll ticks.
+// Verifies twin process snapshots with identical data do not trigger tree re-renders.
 
 function twin(overrides: Partial<TwinProcessRecord> = {}): TwinProcessRecord {
     return {
@@ -33,7 +29,7 @@ test("twinProcessListsEqual is true for two undefined lists and false when only 
     assert.equal(twinProcessListsEqual(undefined, [twin()]), false);
 });
 
-test("twinProcessListsEqual detects a genuine status change", () => {
+test("twinProcessListsEqual detects a status change", () => {
     const before = [twin({ status: "RUNNING" })];
     const after = [twin({ status: "ENDED" })];
     assert.equal(twinProcessListsEqual(before, after), false);

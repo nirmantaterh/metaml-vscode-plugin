@@ -14,11 +14,7 @@ export interface FsEntry {
 // Developer-relevant files and folders (.github, .mvn, src, pom.xml, README.md, etc.) are always included.
 export const DEFAULT_EXCLUDES = new Set([".git", "node_modules", "target", ".vscode-test"]);
 
-/**
- * Reads immediate children of a directory on disk.
- * Returns directories first (alphabetical), then files (alphabetical).
- * Empty or unreadable directories return an empty array without throwing.
- */
+/** Reads directory entries sorted alphabetically (directories first), returning empty array on error. */
 export function listDirectoryEntries(dirPath: string, excludes: Set<string> = DEFAULT_EXCLUDES): FsEntry[] {
     let dirents: fs.Dirent[];
     try {
@@ -50,9 +46,12 @@ export function listDirectoryEntries(dirPath: string, excludes: Set<string> = DE
 }
 
 /** Resolves the browser-accessible URL for a running Target Platform. */
-export function resolveTargetPlatformUrl(port: number | undefined, host: string = "127.0.0.1"): string | undefined {
-    if (!port || port <= 0) {
+export function resolveTargetPlatformUrl(targetPlatformUrl: string | undefined, port: number | undefined): string | undefined {
+    if (targetPlatformUrl) {
+        return targetPlatformUrl;
+    }
+    if (port === undefined || !Number.isInteger(port) || port <= 0 || port > 65535) {
         return undefined;
     }
-    return `http://${host}:${port}/`;
+    return `http://127.0.0.1:${port}/`;
 }

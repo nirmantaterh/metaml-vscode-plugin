@@ -3,7 +3,7 @@
   "displayName": "MetaML Workbench Explorer",
   "description": "Inspect and operate generated MetaML Target Platform projects (Proxy/Twin, delegates, BPMN) from VS Code.",
   "version": "0.1.0",
-  "publisher": "metaml-team3",
+  "publisher": "metaml",
   "engines": {
     "vscode": "^1.85.0"
   },
@@ -77,6 +77,11 @@
         "command": "metaml.connectActivity",
         "title": "MetaML: Connect Activity to Twin Process",
         "icon": "$(link)"
+      },
+      {
+        "command": "metaml.aiResolveCapabilityGap",
+        "title": "MetaML: Resolve Capability Gap (AI)",
+        "icon": "$(sparkle)"
       }
     ],
     "menus": {
@@ -90,6 +95,11 @@
           "command": "metaml.refresh",
           "when": "view == metaml.explorer",
           "group": "navigation@2"
+        },
+        {
+          "command": "metaml.aiResolveCapabilityGap",
+          "when": "view == metaml.explorer",
+          "group": "navigation@3"
         }
       ],
       "view/item/context": [

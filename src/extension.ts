@@ -1,7 +1,4 @@
-// Activation entry point. Wires discovery, the Workbench REST client, the Explorer tree, the
-// status bar, and the file watchers/poll interval that keep them fresh. Registers zero commands
-// and makes zero network calls until `activationEvents` (workspaceContains:**/.metaml-project.properties,
-// see package.json) has already confirmed a MetaML Target Platform is actually present.
+// Extension activation entry point wiring explorer tree, status bar, and polling services.
 
 import * as fs from "fs";
 import * as path from "path";
@@ -24,6 +21,7 @@ export function activate(context: vscode.ExtensionContext): void {
     let projects: DiscoveredProject[] = [];
     const statusByProjectId = new Map<string, RunStatus>();
     const portByProjectId = new Map<string, number>();
+    const targetPlatformUrlByProjectId = new Map<string, string>();
     const busyProjectIds = new Set<string>();
     const extraRoots = new Set<string>();
 
@@ -62,8 +60,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
         projects = discoverProjects(Array.from(searchRoots));
 
-        // One running-projects call per refresh, not one per project, per the plan's "keep it
-        // simple" status model - membership in this single list is the whole status contract.
+        // Query running projects in a single batch request.
         const runningResult = await client.getRunningProjects();
         if (runningResult.ok) {
             const runningMap = new Map(runningResult.data.map((p) => [p.projectId, p]));
@@ -72,6 +69,11 @@ export function activate(context: vscode.ExtensionContext): void {
                 if (running !== undefined) {
                     statusByProjectId.set(project.identity.projectId, "running");
                     portByProjectId.set(project.identity.projectId, running.port);
+                    if (running.targetPlatformUrl) {
+                        targetPlatformUrlByProjectId.set(project.identity.projectId, running.targetPlatformUrl);
+                    } else {
+                        targetPlatformUrlByProjectId.delete(project.identity.projectId);
+                    }
                     // Propagate modelId from the backend's runtime state. The backend's
                     // modelIdByProjectId is populated at launch time and cleared on restart;
                     // null here means "launched before the current backend session".
@@ -79,10 +81,11 @@ export function activate(context: vscode.ExtensionContext): void {
                 } else {
                     statusByProjectId.set(project.identity.projectId, "stopped");
                     portByProjectId.delete(project.identity.projectId);
+                    targetPlatformUrlByProjectId.delete(project.identity.projectId);
                     project.identity.modelId = null;
                 }
             }
-            treeProvider.update(projects, statusByProjectId, portByProjectId);
+            treeProvider.update(projects, statusByProjectId, portByProjectId, targetPlatformUrlByProjectId);
             statusBar.update(projects, statusByProjectId, false);
         } else {
             // The call itself failed (Workbench not running, network error, 500) - every project's
@@ -90,8 +93,9 @@ export function activate(context: vscode.ExtensionContext): void {
             for (const project of projects) {
                 statusByProjectId.set(project.identity.projectId, "unknown");
                 portByProjectId.delete(project.identity.projectId);
+                targetPlatformUrlByProjectId.delete(project.identity.projectId);
             }
-            treeProvider.update(projects, statusByProjectId, portByProjectId);
+            treeProvider.update(projects, statusByProjectId, portByProjectId, targetPlatformUrlByProjectId);
             statusBar.update(projects, statusByProjectId, true);
         }
     }
@@ -103,6 +107,10 @@ export function activate(context: vscode.ExtensionContext): void {
         setStatus: (projectId, status) => statusByProjectId.set(projectId, status),
         getPort: (projectId) => portByProjectId.get(projectId),
         setPort: (projectId, port) => (port !== undefined ? portByProjectId.set(projectId, port) : portByProjectId.delete(projectId)),
+        getTargetPlatformUrl: (projectId) => targetPlatformUrlByProjectId.get(projectId),
+        setTargetPlatformUrl: (projectId, targetPlatformUrl) => (
+            targetPlatformUrl ? targetPlatformUrlByProjectId.set(projectId, targetPlatformUrl) : targetPlatformUrlByProjectId.delete(projectId)
+        ),
         refresh,
         client,
         isBusy: (projectId) => busyProjectIds.has(projectId),

@@ -1,13 +1,10 @@
-// Complete filesystem TreeDataProvider for generated MetaML Target Platform projects.
-// Replaces the former curated semantic view (Processes / Components / Messaging / Runtime)
-// with the actual generated project directory and file hierarchy on disk, while preserving
-// project-level runtime status and lifecycle command hooks.
+// Filesystem TreeDataProvider for generated MetaML Target Platform projects.
 
 import * as path from "path";
 import * as vscode from "vscode";
 import { DiscoveredProject, RunStatus, TwinProcessRecord, ActivityLinkRecord } from "./model";
 import { WorkbenchClient } from "./workbenchClient";
-import { listDirectoryEntries, FsEntry } from "./fsTree";
+import { listDirectoryEntries, FsEntry, resolveTargetPlatformUrl } from "./fsTree";
 import { twinProcessListsEqual, sortTwinProcesses } from "./twinDiff";
 import { projectSnapshotsEqual } from "./projectDiff";
 
@@ -15,23 +12,25 @@ export { listDirectoryEntries, FsEntry };
 
 export type MetamlTreeItem = ProjectItem | TwinsSectionItem | TwinProcessItem | TwinActivityItem | DirectoryItem | FileItem | MessageItem;
 
-/** Root tree node representing a discovered Target Platform project with its runtime status and port. */
+/** Root tree node representing a discovered Target Platform project with runtime state. */
 export class ProjectItem extends vscode.TreeItem {
     public readonly contextValue: string;
     constructor(
         public readonly project: DiscoveredProject,
         public status: RunStatus,
-        public readonly port?: number
+        public readonly port?: number,
+        public readonly targetPlatformUrl?: string
     ) {
         super(labelFor(project), vscode.TreeItemCollapsibleState.Expanded);
         this.id = project.identity.projectId;
         this.contextValue = status === "running" ? "metaml.project.running" : "metaml.project.stopped";
         this.resourceUri = vscode.Uri.file(project.identity.rootPath);
-        this.description = port
-            ? `${project.identity.processKey ?? "(unidentified process)"} [:${port}]`
+        const url = resolveTargetPlatformUrl(targetPlatformUrl, port);
+        this.description = url
+            ? `${project.identity.processKey ?? "(unidentified process)"} [${url}]`
             : (project.identity.processKey ?? "(unidentified process)");
         this.iconPath = new vscode.ThemeIcon(iconForStatus(status));
-        this.tooltip = tooltipFor(project, status, port);
+        this.tooltip = tooltipFor(project, status, targetPlatformUrl, port);
     }
 }
 
@@ -147,6 +146,7 @@ export class MetamlExplorerTreeProvider implements vscode.TreeDataProvider<Metam
     private projects: DiscoveredProject[] = [];
     private statusByProjectId = new Map<string, RunStatus>();
     private portByProjectId = new Map<string, number>();
+    private targetPlatformUrlByProjectId = new Map<string, string>();
     // Cache: modelId → resolved twins (populated lazily on first expand; cleared on refresh).
     private twinsByModelId = new Map<string, TwinProcessRecord[]>();
 
@@ -156,33 +156,19 @@ export class MetamlExplorerTreeProvider implements vscode.TreeDataProvider<Metam
     update(
         projects: DiscoveredProject[],
         statusByProjectId: Map<string, RunStatus>,
-        portByProjectId: Map<string, number> = new Map()
+        portByProjectId: Map<string, number> = new Map(),
+        targetPlatformUrlByProjectId: Map<string, string> = new Map()
     ): void {
-        // extension.ts calls this on every poll tick (default every 15s) regardless of whether
-        // anything actually changed. Firing a full-tree refresh (fire() with no element) every
-        // single tick tells VS Code to re-request the root and every currently-expanded node -
-        // and reproducibly, live, that is enough on its own to reorder/reshuffle already-rendered
-        // rows out from under a user mid-interaction (e.g. about to reach a context menu on a
-        // Twin Activity row), even when the underlying project/status/port data is unchanged.
-        // Comparing against the last snapshot and only firing on a real difference removes that
-        // needless churn without weakening freshness: a real change still fires immediately, and
-        // an actual file change is separately and immediately handled by extension.ts's
-        // filesystem watchers, not by this poll path at all.
+        // Only refresh the tree when project snapshot data has actually changed.
         const changed = !projectSnapshotsEqual(
-            { projects: this.projects, statusByProjectId: this.statusByProjectId, portByProjectId: this.portByProjectId },
-            { projects, statusByProjectId, portByProjectId }
+            { projects: this.projects, statusByProjectId: this.statusByProjectId, portByProjectId: this.portByProjectId, targetPlatformUrlByProjectId: this.targetPlatformUrlByProjectId },
+            { projects, statusByProjectId, portByProjectId, targetPlatformUrlByProjectId }
         );
         this.projects = projects;
         this.statusByProjectId = statusByProjectId;
         this.portByProjectId = portByProjectId;
-        // Deliberately NOT clearing twinsByModelId here (even when something else changed).
-        // Clearing the cache unconditionally used to force every already-expanded "Twin
-        // Processes" section back through its "Loading Twin Processes…" placeholder state on
-        // every refresh, destroying and rebuilding the real TwinProcessItem/TwinActivityItem
-        // rows underneath whatever the user was doing with them, even when the twin data itself
-        // hadn't changed. Twin data is refreshed separately, in the background, from
-        // getChildren() below, and only replaces what's rendered when it has genuinely changed -
-        // see twinProcessListsEqual.
+        this.targetPlatformUrlByProjectId = targetPlatformUrlByProjectId;
+        // Retain twinsByModelId cache to avoid unnecessary tree churn.
         if (changed) {
             this.onDidChangeTreeDataEmitter.fire();
         }
@@ -198,7 +184,8 @@ export class MetamlExplorerTreeProvider implements vscode.TreeDataProvider<Metam
             return this.projects.map((p) => {
                 const status = this.statusByProjectId.get(p.identity.projectId) ?? "unknown";
                 const port = this.portByProjectId.get(p.identity.projectId);
-                return new ProjectItem(p, status, port);
+                const targetPlatformUrl = this.targetPlatformUrlByProjectId.get(p.identity.projectId);
+                return new ProjectItem(p, status, port, targetPlatformUrl);
             });
         }
 
@@ -237,14 +224,7 @@ export class MetamlExplorerTreeProvider implements vscode.TreeDataProvider<Metam
         if (element instanceof TwinsSectionItem) {
             const cached = this.twinsByModelId.get(element.modelId);
 
-            // Always kick off a background refresh so genuinely new/changed twin data (a new
-            // launch, a status change, a newly-connected activity) is eventually picked up - but
-            // never tear down already-rendered rows to do it. Only replace the cache, and only
-            // fire a refresh, when the fetched data actually differs from what's cached; and even
-            // then, fire it scoped to this specific TwinsSectionItem element (not the whole tree)
-            // so nothing outside "Twin Processes" is touched. This is what keeps an already
-            // expanded, already-rendered Twin Activity row (e.g. Task_KYC) stable and actionable
-            // while a poll-driven refresh happens in the background underneath it.
+            // Asynchronously refresh twin processes and update only when data changed.
             this.client.getTwinProcesses(element.modelId).then((result) => {
                 const fresh = result.ok ? sortTwinProcesses(result.data) : [];
                 if (!result.ok && cached !== undefined) {
@@ -316,14 +296,15 @@ function twinStatusIcon(status: string | null | undefined): string {
     }
 }
 
-function tooltipFor(project: DiscoveredProject, status: RunStatus, port?: number): string {
+function tooltipFor(project: DiscoveredProject, status: RunStatus, targetPlatformUrl?: string, port?: number): string {
     const lines = [
         `Project ID: ${project.identity.projectId}`,
         `Root: ${project.identity.rootPath}`,
         `Status: ${status}`,
     ];
-    if (port) {
-        lines.push(`URL: http://127.0.0.1:${port}/`);
+    const url = resolveTargetPlatformUrl(targetPlatformUrl, port);
+    if (url) {
+        lines.push(`URL: ${url}`);
     }
     return lines.join("\n");
 }

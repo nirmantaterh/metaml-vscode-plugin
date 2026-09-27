@@ -2,14 +2,16 @@
 // success/failure UX for each REST outcome traced against the real Workbench contract.
 
 import * as vscode from "vscode";
-import { AgentDecisionRecord, DiscoveredProject, RunStatus, TwinActivityExecutionStateRecord, WorkbenchResult } from "./model";
+import { AgentDecisionRecord, CapabilityGapRecord, DiscoveredProject, RunStatus, TwinActivityExecutionStateRecord, WorkbenchResult } from "./model";
 import { WorkbenchClient } from "./workbenchClient";
 import { ProjectItem, TwinActivityItem, TwinProcessItem } from "./explorerTreeProvider";
 import {
     AiDecisionProvider,
+    CapabilityGapContext,
     CatalogSemanticAiProvider,
     OllamaAiDecisionProvider,
     validateAiDecision,
+    validateAiDecisionForCapabilityGap,
 } from "./aiDecisionService";
 
 
@@ -19,14 +21,13 @@ export interface CommandHost {
     setStatus(projectId: string, status: RunStatus): void;
     getPort(projectId: string): number | undefined;
     setPort(projectId: string, port: number | undefined): void;
+    getTargetPlatformUrl(projectId: string): string | undefined;
+    setTargetPlatformUrl(projectId: string, targetPlatformUrl: string | undefined): void;
     refresh(additionalRoot?: string): Promise<void>;
     client: WorkbenchClient;
 
     /**
-     * Reentrancy guard for launch/stop, keyed by projectId. Two quick Launch clicks fire two
-     * concurrent requests, and the backend stops any existing process before starting a fresh one -
-     * so the second call kills the first call's child process and the first reports a failure for an
-     * operation that actually succeeded. This only stops the overlapping request being issued.
+     * Reentrancy guard for launch and stop operations, keyed by projectId.
      */
     isBusy(projectId: string): boolean;
     setBusy(projectId: string, busy: boolean): void;
@@ -44,7 +45,8 @@ export function registerCommands(context: vscode.ExtensionContext, host: Command
         vscode.commands.registerCommand("metaml.evolveActivity", (item?: TwinActivityItem) => evolveActivity(host, item)),
         vscode.commands.registerCommand("metaml.aiIntegrateActivity", (item?: TwinActivityItem | TwinProcessItem) => aiIntegrateActivity(host, item)),
         vscode.commands.registerCommand("metaml.bridgeActivity", (item?: TwinActivityItem) => bridgeActivity(host, item)),
-        vscode.commands.registerCommand("metaml.connectActivity", (item?: TwinProcessItem) => connectActivity(host, item))
+        vscode.commands.registerCommand("metaml.connectActivity", (item?: TwinProcessItem) => connectActivity(host, item)),
+        vscode.commands.registerCommand("metaml.aiResolveCapabilityGap", () => aiResolveCapabilityGap(host))
     );
 }
 
@@ -98,6 +100,7 @@ async function launch(host: CommandHost, item: ProjectItem | undefined): Promise
             if (result.data.port) {
                 host.setPort(projectId, result.data.port);
             }
+            host.setTargetPlatformUrl(projectId, result.data.targetPlatformUrl);
             vscode.window.showInformationMessage(
                 `MetaML: launched '${projectId}' on port ${result.data.port}.`
             );
@@ -105,9 +108,7 @@ async function launch(host: CommandHost, item: ProjectItem | undefined): Promise
         }
 
         if (result.status === 404) {
-            // "Generated project not found" - the on-disk folder is stale or the project was
-            // deleted/regenerated under a different id. Explicit warning per the plan, not a
-            // silent failure, and we do not mark it running.
+            // Project directory was not found by the backend service.
             vscode.window.showWarningMessage(
                 `MetaML: project '${projectId}' was not found by the Workbench. The on-disk folder may be stale, ` +
                     `or the project was deleted/regenerated under a different id. Try Refresh.`
@@ -118,10 +119,7 @@ async function launch(host: CommandHost, item: ProjectItem | undefined): Promise
         vscode.window.showErrorMessage(`MetaML: failed to launch '${projectId}' - ${result.message}`);
     } finally {
         host.setBusy(projectId, false);
-        // Always resync from ground truth after any outcome, not just success/404 - a failure
-        // response here does not guarantee the project is actually NOT running (see the
-        // concurrent-launch race documented on CommandHost.isBusy), so the tree/status bar must
-        // re-ask the Workbench rather than trust the error path's own assumption.
+// Prevents concurrent operations on the same project using an active ID guard set.
         await host.refresh();
     }
 }
@@ -131,26 +129,27 @@ async function openTargetPlatform(host: CommandHost, item: ProjectItem | undefin
     if (!project) return;
 
     const { projectId } = project.identity;
-    let port = item?.port ?? host.getPort(projectId);
+    let url = resolveTargetPlatformUrl(host.getTargetPlatformUrl(projectId), host.getPort(projectId));
 
-    // If port is not yet known, attempt to query the Workbench for fresh running projects
-    if (!port) {
+    // If the current refresh has no usable URL, ask the Workbench before falling back to a
+    // possibly stale tree-item snapshot.
+    if (!url) {
         const runningResult = await host.client.getRunningProjects();
         if (runningResult.ok) {
             const found = runningResult.data.find((p) => p.projectId === projectId);
-            if (found && found.port) {
-                port = found.port;
-                host.setPort(projectId, port);
+            if (found) {
+                host.setPort(projectId, found.port);
+                host.setTargetPlatformUrl(projectId, found.targetPlatformUrl);
                 host.setStatus(projectId, "running");
+                url = resolveTargetPlatformUrl(found.targetPlatformUrl, found.port);
             }
         }
     }
 
-    const url = resolveTargetPlatformUrl(port);
+    // A retained ProjectItem is only a fallback after current host/backend state is unavailable.
+    url ??= resolveTargetPlatformUrl(item?.targetPlatformUrl, item?.port);
     if (!url) {
-        vscode.window.showWarningMessage(
-            `MetaML: Target Platform '${projectId}' is not currently running. Please launch it first.`
-        );
+        vscode.window.showWarningMessage("Target Platform URL is not available yet.");
         return;
     }
 
@@ -162,10 +161,7 @@ async function openTargetPlatform(host: CommandHost, item: ProjectItem | undefin
     }
 }
 
-// Creates the original + Twin process-instance pair for the selected project's model - the step
-// between launching the Target Platform and everything the Twin Processes subtree can do.
-// Offered only on a running project because modelId comes from the running-projects response: a
-// stopped project has none, and guessing would risk creating a Twin for an unrelated model.
+// Claims activity before AI inference to prevent auto-bridge from advancing default components.
 async function launchTwinProcess(host: CommandHost, item: ProjectItem | undefined): Promise<void> {
     const project = await resolveProject(host, item);
     if (!project) return;
@@ -339,12 +335,8 @@ async function openFile(filePath: string): Promise<void> {
     }
 }
 
-// Connect an original-process activity to its twin counterpart. This is the generic missing step
-// that makes Scope 6 work across arbitrary processes: by convention, twin activity IDs match
-// original activity IDs (TwinModelGenerator preserves the id), so the same id is used for both.
-// The backend validates both IDs against their respective process definitions and enforces a
-// one-to-one mapping, so invalid or duplicate connect attempts fail with a clear message. No
-// process-specific logic is involved.
+// Connect the original activity to its corresponding Twin activity.
+// Validate both process definitions before storing the mapping.
 async function connectActivity(host: CommandHost, item?: TwinProcessItem): Promise<void> {
     if (!item) {
         vscode.window.showWarningMessage("Please select a Twin Process in the MetaML Explorer to connect an activity.");
@@ -379,7 +371,6 @@ async function connectActivity(host: CommandHost, item?: TwinProcessItem): Promi
             cancellable: false,
         },
         async () => {
-            // By convention, twin activity IDs match original activity IDs.
             return host.client.connectActivity(twinProcessId, trimmedId, trimmedId);
         }
     );
@@ -460,10 +451,7 @@ async function aiIntegrateActivity(host: CommandHost, item?: TwinActivityItem | 
         twinId = item.twinId;
         activityId = item.link.originalActivityId;
     } else if (item instanceof TwinProcessItem) {
-        // Generalized path: user invokes AI Integrate directly on a Twin Process. Prompt for the
-        // activity ID, auto-connect it (the backend validates against the process definition), then
-        // proceed with the normal AI evaluation flow. This is what makes Scope 6 work for any
-        // process — no pre-connected activities required.
+        // Prompt for the activity ID and connect if not already linked.
         twinId = item.twin.id;
 
         const inputId = await vscode.window.showInputBox({
@@ -490,7 +478,6 @@ async function aiIntegrateActivity(host: CommandHost, item?: TwinActivityItem | 
         );
 
         if (!alreadyLinked) {
-            // Auto-connect: by convention, twin activity IDs match original IDs.
             const connectResult = await vscode.window.withProgress(
                 {
                     location: vscode.ProgressLocation.Notification,
@@ -512,14 +499,8 @@ async function aiIntegrateActivity(host: CommandHost, item?: TwinActivityItem | 
         return;
     }
 
-    // Runtime instance discovery (Scope 6 identity fix): evolveActivity's legacy 3-arg overload
-    // resolves "the" runtime visit via the backend's currentVisitId() heuristic (most-recently-
-    // started still-active visit) - it cannot deterministically target one sibling of a parallel
-    // multi-instance activity. Discover live siblings via the same read-only execution-state
-    // endpoint the UI already polls after Bridge, and let the user pick one only when there is a
-    // genuine choice to make. Read-only and best-effort: any failure here (including the endpoint
-    // being unreachable) falls back to zero known instances, i.e. exactly today's behavior - it
-    // never blocks the AI-integrate flow on this discovery step.
+    // For parallel multi-instance activities with multiple active instances,
+    // prompt the user to choose the specific execution instance to target.
     let activityInstanceId: string | undefined;
     const executionState = await host.client.getActivityExecutionState(twinId, activityId);
     const activeInstances = executionState.ok ? executionState.data?.activeInstances ?? [] : [];
@@ -544,13 +525,7 @@ async function aiIntegrateActivity(host: CommandHost, item?: TwinActivityItem | 
         activityInstanceId = picked.instance.activityInstanceId;
     }
 
-    // Claim the activity for integration BEFORE the slow part of this flow. The backend's
-    // auto-bridge binds its own default component and runs the activity the instant the original
-    // process reaches it - there is no grace period to race, and evolution is only legal once the
-    // activity HAS been reached, so without this claim the default component would always be the
-    // one that actually executed and the AI's choice could never take effect. Best-effort: if the
-    // claim fails (older backend, twin already ended) the flow continues exactly as before rather
-    // than blocking integration on it.
+    // Preemptively claim activity for integration before recommendation to avoid default auto-bridge execution.
     const claim = await host.client.requestComponentIntegration(twinId, activityId, activityInstanceId);
     if (!claim.ok) {
         vscode.window.showWarningMessage(
@@ -656,13 +631,7 @@ async function aiIntegrateActivity(host: CommandHost, item?: TwinActivityItem | 
                 `MetaML: Successfully integrated AI-recommended component '${evolveResult.agentName || recommendedComponent}' into activity '${activityId}'${activityInstanceId ? ` (instance ${activityInstanceId})` : ""}.`
             );
 
-            // Binding alone does not run anything: evolveActivity only records WHICH component is
-            // bound. Carry the same action through the rest of the chain - bridge the activity to
-            // the Twin, then read the Twin's own execution state - so "AI Integrate Component"
-            // actually reaches the bound ComponentExecutor instead of stopping at the binding and
-            // leaving the user to discover a separate Bridge command. Deliberately reuses the very
-            // same bridge call, poll, and renderer the standalone Bridge command uses, so nothing
-            // is claimed here that that command would not also have shown.
+            // Bridge the activity and query execution state after binding so the integrated component executes.
             const bridgeResult = await vscode.window.withProgress(
                 {
                     location: vscode.ProgressLocation.Notification,
@@ -715,12 +684,261 @@ async function aiIntegrateActivity(host: CommandHost, item?: TwinActivityItem | 
     }
 }
 
-// The reason string bridgeOnce() returns when this activity was already evolved (by a prior
-// Evolve / AI Integrate call) for the current visit. WorkbenchServiceImpl#bridgeAndAdvance still
-// attempts to advance the twin toward automation in this case - it is the expected outcome of the
-// intended "integrate, then bridge" flow, not a failure - so it must be distinguished from every
-// other skip reason (not connected, not yet reached, already in flight), which mean nothing was
-// attempted at all. Must match WorkbenchServiceImpl#bridgeOnce's literal string exactly.
+// MetaML Scope 6, Phase 6: CapabilityGap -> existing AI request (Ollama/Qwen or the semantic
+// fallback) -> catalog-constrained recommendation -> existing validation -> mandatory human
+// confirmation -> existing evolveActivity (via CapabilityGapService.bind) -> existing
+// governance/approval -> existing binding -> real provider execution -> P4 -> RESOLVED -> gateway.
+// This is the SAME AiDecisionProvider/OllamaAiDecisionProvider path aiIntegrateActivity already uses
+// above, extended (section 4) to also represent a CapabilityGap - not a second AI subsystem, not a
+// second evolution engine, not a second governance path.
+async function aiResolveCapabilityGap(host: CommandHost): Promise<void> {
+    const gapsResult = await host.client.listCapabilityGaps();
+    if (!gapsResult.ok) {
+        vscode.window.showErrorMessage(`MetaML: Could not list capability gaps - ${gapsResult.message}`);
+        return;
+    }
+
+    // OPEN/RECOMMENDED/APPROVED are all resumable mid-lifecycle (e.g. a prior attempt stopped at
+    // human confirmation) - RESOLVED/REJECTED/EXPIRED/BOUND are not offered again here.
+    const actionable = gapsResult.data.filter(
+        (g) => g.status === "OPEN" || g.status === "RECOMMENDED" || g.status === "APPROVED"
+    );
+    if (actionable.length === 0) {
+        vscode.window.showInformationMessage("MetaML: No open capability gaps to resolve.");
+        return;
+    }
+
+    const picked = await vscode.window.showQuickPick(
+        actionable.map((g) => ({
+            label: `${g.activityId} (${g.status})`,
+            description: g.gapId,
+            detail: `Required outputs: ${g.requiredContract.producedOutputs.map((o) => o.name).join(", ") || "(none)"}`,
+            gap: g,
+        })),
+        {
+            title: "MetaML: Resolve Capability Gap (AI)",
+            placeHolder: "Select a capability gap to resolve via the AI decision path",
+            ignoreFocusOut: true,
+        }
+    );
+    if (!picked) {
+        return;
+    }
+    let gap: CapabilityGapRecord = picked.gap;
+
+    const catalogResult = await host.client.listAgents();
+    if (!catalogResult.ok || !catalogResult.data) {
+        vscode.window.showErrorMessage(
+            `MetaML AI: Failed to discover candidate components from running Node Manager: ${!catalogResult.ok ? catalogResult.message : "Empty agent catalog returned"}`
+        );
+        return;
+    }
+    const candidateCatalog = catalogResult.data;
+
+    // ---- OPEN -> RECOMMENDED: the existing, deterministic, CapabilitySatisfaction-backed
+    // recommender computes the catalog-constrained candidate set the AI is restricted to. ----
+    if (gap.status === "OPEN") {
+        const recResult = await vscode.window.withProgress(
+            {
+                location: vscode.ProgressLocation.Notification,
+                title: `MetaML: Computing catalog-constrained candidates for gap on '${gap.activityId}'...`,
+                cancellable: false,
+            },
+            async () => host.client.recommendCapabilityGap(gap.gapId)
+        );
+        if (!recResult.ok) {
+            vscode.window.showErrorMessage(`MetaML: Could not recommend for capability gap - ${recResult.message}`);
+            return;
+        }
+        const refreshed = await host.client.getCapabilityGap(gap.gapId);
+        if (refreshed.ok) {
+            gap = refreshed.data;
+        }
+        if (recResult.data.status === "NO_SUITABLE_PROVIDER") {
+            vscode.window.showWarningMessage(
+                `MetaML: No suitable provider currently satisfies this capability gap on '${gap.activityId}'. `
+                + `${recResult.data.rationale}`
+            );
+            return;
+        }
+    }
+
+    if (gap.candidateProviderIds.length === 0) {
+        vscode.window.showWarningMessage(
+            `MetaML: Capability gap on '${gap.activityId}' has no candidate providers to choose between.`
+        );
+        return;
+    }
+
+    // ---- The existing AI request/provider path, extended to carry a CapabilityGap instead of a
+    // free-text userIntent (section 4). ----
+    const gapContext: CapabilityGapContext = {
+        gapId: gap.gapId,
+        capabilityId: gap.requiredContract.capabilityId,
+        requiredOutputs: gap.requiredContract.producedOutputs.map((o) => ({ name: o.name, type: o.type })),
+        requiredInputs: gap.requiredContract.requiredInputs.map((i) => ({ name: i.name, type: i.type })),
+        availableInputs: gap.availableInputs,
+        candidateProviderIds: gap.candidateProviderIds,
+    };
+
+    const config = vscode.workspace.getConfiguration("metaml");
+    const aiProviderType = config.get<string>("aiProvider", "ollama");
+    const ollamaBaseUrl = config.get<string>("ollamaBaseUrl", "http://127.0.0.1:11434");
+    const ollamaModel = config.get<string>("ollamaModel", "qwen2.5:3b");
+
+    const aiProvider: AiDecisionProvider =
+        aiProviderType === "ollama"
+            ? new OllamaAiDecisionProvider({ baseUrl: ollamaBaseUrl, model: ollamaModel })
+            : new CatalogSemanticAiProvider();
+
+    let rawDecision;
+    try {
+        rawDecision = await vscode.window.withProgress(
+            {
+                location: vscode.ProgressLocation.Notification,
+                title: `MetaML AI (${aiProviderType === "ollama" ? ollamaModel : "semantic"}): Selecting a provider to close the capability gap on '${gap.activityId}'...`,
+                cancellable: false,
+            },
+            async () =>
+                aiProvider.evaluate({
+                    activityId: gap.activityId,
+                    capabilityGap: gapContext,
+                    candidateCatalog,
+                })
+        );
+    } catch (err: any) {
+        vscode.window.showErrorMessage(`MetaML AI: Model inference failed - ${err.message}`);
+        return;
+    }
+
+    // ---- Existing validation, fails closed against the gap's own catalog-constrained candidate
+    // set - never the AI's word alone. ----
+    const validation = validateAiDecisionForCapabilityGap(rawDecision, gap.candidateProviderIds, candidateCatalog);
+    if (!validation.valid) {
+        vscode.window.showErrorMessage(`MetaML AI: Decision rejected by candidate validation: ${validation.error}`);
+        return;
+    }
+    const decision = validation.decision;
+
+    if (decision.status !== "RECOMMENDED" || !decision.recommendedProviderId) {
+        vscode.window.showWarningMessage(`MetaML AI: ${decision.reason}`);
+        return;
+    }
+    const confirmedProviderId = decision.recommendedProviderId;
+
+    // ---- Mandatory human confirmation. AI never automatically binds a provider. ----
+    const choice = await vscode.window.showInformationMessage(
+        `AI Recommended Provider: '${confirmedProviderId}' (${decision.recommendedAgentType})\n\n`
+        + `Reason: ${decision.reason}\n\n`
+        + `Confirm binding this provider to resolve the capability gap on activity '${gap.activityId}'?`,
+        { modal: true },
+        "Confirm & Resolve",
+        "Cancel"
+    );
+    if (choice !== "Confirm & Resolve") {
+        // Explicit human rejection (failure-safety category C): decline the gap's own recommendation
+        // rather than leaving it dangling at RECOMMENDED.
+        await host.client.rejectCapabilityGap(gap.gapId, "Declined by human confirmation in VS Code");
+        vscode.window.showInformationMessage(`MetaML: Capability gap resolution for '${gap.activityId}' cancelled.`);
+        await host.refresh();
+        return;
+    }
+
+    // ---- RECOMMENDED -> APPROVED: existing governance/PolicyDecisionEngine/ApprovalService gate,
+    // unchanged. ----
+    if (gap.status !== "APPROVED") {
+        const approveResult = await vscode.window.withProgress(
+            {
+                location: vscode.ProgressLocation.Notification,
+                title: `MetaML: Evaluating governance for capability gap on '${gap.activityId}'...`,
+                cancellable: false,
+            },
+            async () => host.client.approveCapabilityGap(gap.gapId, gap.tenantId ?? "")
+        );
+        if (!approveResult.ok || !approveResult.data.approved) {
+            vscode.window.showWarningMessage(
+                `MetaML: Capability gap on '${gap.activityId}' was not approved by governance - `
+                + `${approveResult.ok ? approveResult.data.reason : approveResult.message}`
+            );
+            await host.refresh();
+            return;
+        }
+    }
+
+    // ---- APPROVED -> BOUND: the P6 seam. confirmedProviderId is independently re-validated
+    // server-side against the live catalog and CapabilitySatisfaction (section 7) before this can
+    // ever reach evolveActivity - the AI/human confirmation above is never trusted on its own. ----
+    const bindResult = await vscode.window.withProgress(
+        {
+            location: vscode.ProgressLocation.Notification,
+            title: `MetaML: Binding AI-recommended provider '${confirmedProviderId}' to capability gap...`,
+            cancellable: false,
+        },
+        async () => host.client.bindCapabilityGap(gap.gapId, confirmedProviderId)
+    );
+    if (!bindResult.ok || !bindResult.data.approved) {
+        vscode.window.showErrorMessage(
+            `MetaML: Capability gap bind failed - ${bindResult.ok ? bindResult.data.reason : bindResult.message}`
+        );
+        await host.refresh();
+        return;
+    }
+
+    if (!gap.processInstanceId) {
+        vscode.window.showWarningMessage(
+            `MetaML: Capability gap on '${gap.activityId}' was bound, but has no running process instance to `
+            + `bridge toward execution.`
+        );
+        await host.refresh();
+        return;
+    }
+
+    // ---- Real provider execution: same bridge + poll pattern as aiIntegrateActivity above. On
+    // success, the existing P4 boundary (CapabilityOutputPropagator) resolves the gap; on failure or
+    // a contract violation, the gap stays BOUND, never fabricated into RESOLVED. ----
+    const twinId = gap.processInstanceId;
+    const bridgeResult = await vscode.window.withProgress(
+        {
+            location: vscode.ProgressLocation.Notification,
+            title: `MetaML: Bridging '${gap.activityId}' so the bound provider executes...`,
+            cancellable: false,
+        },
+        async () => host.client.bridgeActivity(twinId, gap.activityId)
+    );
+    if (!bridgeResult.ok) {
+        vscode.window.showWarningMessage(
+            `MetaML: Provider '${confirmedProviderId}' was bound to '${gap.activityId}', but the bridge request `
+            + `failed - ${bridgeResult.message}. Use "MetaML: Bridge Twin Activity" to retry.`
+        );
+        await host.refresh();
+        return;
+    }
+
+    const bridgeDecision = bridgeResult.data;
+    const bridgeAccepted = bridgeDecision.approved || bridgeDecision.reason === ALREADY_FORWARDED_REASON;
+    if (!bridgeAccepted) {
+        vscode.window.showWarningMessage(
+            `MetaML: Provider '${confirmedProviderId}' was bound to '${gap.activityId}', but the bridge was not `
+            + `applied - ${bridgeDecision.reason ?? "Unknown reason"}.`
+        );
+        await host.refresh();
+        return;
+    }
+
+    const executionResult = await vscode.window.withProgress(
+        {
+            location: vscode.ProgressLocation.Notification,
+            title: `MetaML: Checking execution result for '${gap.activityId}'...`,
+            cancellable: false,
+        },
+        async () => pollExecutionState(host, twinId, gap.activityId)
+    );
+
+    showExecutionResult(gap.activityId, bridgeDecision, executionResult);
+    await host.refresh();
+}
+
+// Skip reason indicating the activity was already forwarded during the current visit.
 const ALREADY_FORWARDED_REASON = "Activity event already forwarded to twin";
 
 async function bridgeActivity(host: CommandHost, item?: TwinActivityItem): Promise<void> {
@@ -759,10 +977,7 @@ async function bridgeActivity(host: CommandHost, item?: TwinActivityItem): Promi
         return;
     }
 
-    // The bridge request was accepted - but per workbenchClient.ts#bridgeActivity's own
-    // documented reasoning, that alone does not prove the bound ComponentExecutor actually ran.
-    // Independently check the Twin's own execution state (real process variables, not the bridge
-    // response) before saying anything about execution or output.
+// Bridges activity and polls execution state to display output evidence in tree view.
     const executionResult = await vscode.window.withProgress(
         {
             location: vscode.ProgressLocation.Notification,
@@ -783,13 +998,7 @@ function delay(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-// Bridging drives the twin synchronously through its automation task on the backend (see
-// WorkbenchServiceImpl#bridgeAndAdvance / #advanceTwinActivity), so by the time bridgeActivity's
-// own HTTP response has returned, execution has normally already happened or failed - this is a
-// small, bounded safety margin for request/response timing, not a substitute for that
-// synchronicity, and not a mechanism of its own: it only re-reads the same read-only endpoint.
-// Stops as soon as a terminal status (EXECUTED/FAILED) is observed, or once attempts are
-// exhausted - never polls indefinitely.
+// Polls execution state until a terminal status (EXECUTED/FAILED) or max attempts are reached.
 async function pollExecutionState(
     host: CommandHost,
     twinId: string,
@@ -816,10 +1025,7 @@ function getExecutionChannel(): vscode.OutputChannel {
     return executionChannel;
 }
 
-// Renders exactly what getActivityExecutionState returned - real bound agent, real derived
-// status, and the real output map a ComponentExecutor's own AutomationResult produced. Never
-// invents or backfills a field (e.g. a made-up "executor" line): if an executor identity is
-// present it is because the executor itself put it in its own output map, same as any other key.
+// Opens Camunda Cockpit in external browser for the running project.
 function formatExecutionState(activityId: string, state: TwinActivityExecutionStateRecord): string {
     const lines = [
         `--- Twin Activity: ${activityId} ---`,

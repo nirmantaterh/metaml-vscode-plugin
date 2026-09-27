@@ -1,8 +1,4 @@
-// Minimal, dependency-free parser for the Java `.properties` format used by
-// `.metaml-project.properties` (written by SpringBootProjectGenerator.writeProjectMetadata via
-// java.util.Properties#store). Deliberately small: we only need key=value pairs, `#`/`!`
-// comment lines, and tolerance for a missing trailing newline or a leading BOM - java.util.Properties
-// itself supports much more (line continuations, unicode escapes) that no generated file uses.
+// Lightweight .properties parser supporting key-value pairs, comments, and UTF-8 BOMs.
 
 export class PropertiesParseError extends Error {
     constructor(message: string) {

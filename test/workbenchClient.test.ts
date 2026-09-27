@@ -20,13 +20,14 @@ function mockFetchReject(message: string): void {
 test("launchProject: 200 returns the LaunchedProject", async () => {
     mockFetchOnce(200, {
         message: "Success!",
-        data: { projectId: "p1", processKey: "RedCollar.Manuf", port: 8090, launchedAt: "now", modelId: null, displayName: null },
+        data: { projectId: "p1", processKey: "RedCollar.Manuf", port: 8090, launchedAt: "now", modelId: null, displayName: null, targetPlatformUrl: "https://manufacturing.example.com/metaml" },
     });
     const client = new WorkbenchClient("http://127.0.0.1:8082");
     const result = await client.launchProject("p1");
     assert.equal(result.ok, true);
     if (result.ok) {
         assert.equal(result.data.port, 8090);
+        assert.equal(result.data.targetPlatformUrl, "https://manufacturing.example.com/metaml");
     }
 });
 
@@ -286,7 +287,7 @@ test("evolveActivity: network failure returns ok:false with undefined status", a
     }
 });
 
-// TEST D (Scope 6 identity fix): the client request includes activityInstanceId when supplied.
+// Multi-instance activity targeting: the client request includes activityInstanceId when supplied.
 test("evolveActivity: POSTs activityInstanceId in body when supplied", async () => {
     const captured = mockFetchCapture(200, {
         message: "Success!",
@@ -302,8 +303,7 @@ test("evolveActivity: POSTs activityInstanceId in body when supplied", async () 
     assert.equal(body.activityInstanceId, "activity-instance-42");
 });
 
-// Legacy compatibility: existing (3-arg) callers must produce a byte-for-byte identical request
-// body to before this fix - no activityInstanceId key at all, not even as null/undefined.
+// Compatibility: callers without activityInstanceId omit the property from the payload.
 test("evolveActivity: omits activityInstanceId from body when not supplied", async () => {
     const captured = mockFetchCapture(200, {
         message: "Success!",
@@ -533,10 +533,7 @@ test("bridgeActivity: 200 approved returns AgentDecisionRecord with agentName", 
 });
 
 test("bridgeActivity: 200 'already forwarded' surfaces approved:false with that exact reason", async () => {
-    // The expected outcome of the intended "Evolve, then Bridge" flow: bridgeOnce() finds this
-    // visit already evolved and declines to re-evolve it, but WorkbenchServiceImpl still attempts
-    // to advance the twin. The client must pass this reason through unchanged so commands.ts can
-    // distinguish it from a genuine skip.
+    // Verifies client surfaces 'already forwarded' reason when bridging an already-evolved visit.
     const decision = {
         agentType: "credit-risk-assessor",
         approved: false,

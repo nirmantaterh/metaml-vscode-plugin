@@ -8,12 +8,42 @@ export interface ComponentCandidate {
     outputs?: Record<string, unknown>;
 }
 
+// MetaML Scope 6, Phase 6: the identity-oriented context for a CapabilityGap-sourced AI decision
+// (section 4/5). Every field is identity/shape only - name/type declarations and provider ids -
+// never a business value, mirroring CapabilityGap.java/CapabilityContract.java. candidateProviderIds
+// is the catalog-constrained set (from the existing deterministic recommend() step) the AI must
+// choose within; it must never be asked to, or allowed to, invent a provider outside this set.
+export interface CapabilityGapContext {
+    gapId: string;
+    capabilityId?: string | null;
+    requiredOutputs: { name: string; type: string }[];
+    requiredInputs: { name: string; type: string }[];
+    availableInputs: Record<string, string>;
+    candidateProviderIds: string[];
+}
+
+// A request represents exactly one decision source: userIntent (free-form human natural language)
+// OR capabilityGap (a platform-detected, catalog-constrained gap) - never both, never neither. See
+// buildAiDecisionRequest's guard, the single place this invariant is enforced.
 export interface AiDecisionRequest {
     activityId: string;
     activityName?: string;
     processKey?: string;
-    userIntent: string;
+    userIntent?: string;
+    capabilityGap?: CapabilityGapContext;
     candidateCatalog: ComponentCandidate[];
+}
+
+// The one place an AiDecisionRequest is assembled from either source, so "exactly one of
+// userIntent/capabilityGap" is enforced once rather than at every call site.
+export function buildAiDecisionRequest(
+    base: Omit<AiDecisionRequest, "userIntent" | "capabilityGap">,
+    source: { userIntent: string } | { capabilityGap: CapabilityGapContext }
+): AiDecisionRequest {
+    if ("userIntent" in source) {
+        return { ...base, userIntent: source.userIntent };
+    }
+    return { ...base, capabilityGap: source.capabilityGap };
 }
 
 export interface AiDecisionResult {
@@ -22,6 +52,11 @@ export interface AiDecisionResult {
     reason: string;
     confidence?: number;
     candidateAlternatives?: string[];
+    // MetaML Scope 6, Phase 6. Populated only for a capabilityGap-sourced decision: the specific
+    // provider instance id (== candidate.agentName) selected from candidateGap.candidateProviderIds,
+    // never invented. This - not recommendedAgentType - is what CapabilityGapService.bind(gapId, ...)
+    // needs, since a gap is resolved by provider instance, not merely by family/type.
+    recommendedProviderId?: string | null;
 }
 
 export interface AiDecisionProvider {
@@ -108,6 +143,85 @@ export function validateAiDecision(
     };
 }
 
+// MetaML Scope 6, Phase 6: validates a raw AI response for a CapabilityGap decision against
+// candidateProviderIds - the catalog-constrained set the existing recommend() step (deterministic,
+// CapabilitySatisfaction-backed) already computed. Fails closed exactly like validateAiDecision: any
+// providerId not in that set is rejected here, in the client, before the human ever sees it to
+// confirm - and CapabilityGapService.bind(gapId, confirmedProviderId) independently re-validates
+// again server-side regardless (section 7), so an id can never reach evolveActivity on the strength
+// of client-side trust alone.
+export function validateAiDecisionForCapabilityGap(
+    raw: unknown,
+    candidateProviderIds: string[],
+    candidateCatalog: ComponentCandidate[]
+): { valid: true; decision: AiDecisionResult } | { valid: false; error: string } {
+    if (!raw || typeof raw !== "object") {
+        return { valid: false, error: "AI response is not a valid JSON object." };
+    }
+
+    const obj = raw as Record<string, unknown>;
+    const status = obj.status;
+    const reason = typeof obj.reason === "string" ? obj.reason.trim() : "";
+
+    if (status !== "RECOMMENDED" && status !== "NO_SUITABLE_CANDIDATE" && status !== "AMBIGUOUS") {
+        return { valid: false, error: `Invalid AI decision status: '${status}'.` };
+    }
+    if (!reason) {
+        return { valid: false, error: "AI decision missing explanation / reason." };
+    }
+
+    if (status !== "RECOMMENDED") {
+        return {
+            valid: true,
+            decision: {
+                status,
+                recommendedAgentType: null,
+                recommendedProviderId: null,
+                reason,
+                candidateAlternatives: candidateProviderIds,
+            },
+        };
+    }
+
+    // Accept either a direct providerId or an agentType the model echoed back, resolved through the
+    // candidate list actually offered - never a name the model invented. Reads the normalized
+    // AiDecisionResult shape (recommendedProviderId/recommendedAgentType) that both AiDecisionProvider
+    // implementations return, falling back to the raw Ollama field names for direct callers.
+    const rawProviderId = typeof obj.recommendedProviderId === "string" ? obj.recommendedProviderId.trim()
+        : (typeof obj.providerId === "string" ? obj.providerId.trim() : "");
+    const rawAgentType = typeof obj.recommendedAgentType === "string" ? obj.recommendedAgentType.trim()
+        : (typeof obj.agentType === "string" ? obj.agentType.trim() : "");
+
+    let matched = candidateCatalog.find(
+        (c) => candidateProviderIds.includes(c.agentName) && c.agentName.toLowerCase() === rawProviderId.toLowerCase()
+    );
+    if (!matched && rawAgentType) {
+        matched = candidateCatalog.find(
+            (c) => candidateProviderIds.includes(c.agentName) && c.agentType.toLowerCase() === rawAgentType.toLowerCase()
+        );
+    }
+
+    if (!matched) {
+        return {
+            valid: false,
+            error: `Candidate validation failed: AI response ('${rawProviderId || rawAgentType}') does not match `
+                + `any provider in the gap's catalog-constrained candidate set [${candidateProviderIds.join(", ")}].`,
+        };
+    }
+
+    return {
+        valid: true,
+        decision: {
+            status: "RECOMMENDED",
+            recommendedAgentType: matched.agentType,
+            recommendedProviderId: matched.agentName,
+            reason,
+            confidence: typeof obj.confidence === "number" ? obj.confidence : undefined,
+            candidateAlternatives: candidateProviderIds.filter((id) => id !== matched!.agentName),
+        },
+    };
+}
+
 /**
  * Standard candidate catalog matching the real registered MetaML Node Manager agents.
  */
@@ -156,7 +270,20 @@ export function getStandardCandidateCatalog(): ComponentCandidate[] {
  */
 export class CatalogSemanticAiProvider implements AiDecisionProvider {
     async evaluate(request: AiDecisionRequest): Promise<AiDecisionResult> {
-        const intentLower = request.userIntent.toLowerCase().trim();
+        // MetaML Scope 6, Phase 6: a capabilityGap-sourced request has no free-text userIntent to
+        // score against - it derives an equivalent search string from the gap's own identity
+        // (capabilityId + required output names), and is restricted to only the candidates the
+        // existing recommend() step already found catalog-constrained/satisfying (section 4), never
+        // scored against the full candidate catalog.
+        const gap = request.capabilityGap;
+        const searchCatalog = gap
+            ? request.candidateCatalog.filter((c) => gap.candidateProviderIds.includes(c.agentName))
+            : request.candidateCatalog;
+        const derivedIntent = gap
+            ? [gap.capabilityId, ...gap.requiredOutputs.map((o) => o.name)].filter(Boolean).join(" ")
+            : (request.userIntent ?? "");
+
+        const intentLower = derivedIntent.toLowerCase().trim();
         const activityLower = `${request.activityId} ${request.activityName ?? ""} ${request.processKey ?? ""}`.toLowerCase();
         const fullContext = `${intentLower} ${activityLower}`;
 
@@ -164,12 +291,15 @@ export class CatalogSemanticAiProvider implements AiDecisionProvider {
             return {
                 status: "NO_SUITABLE_CANDIDATE",
                 recommendedAgentType: null,
-                reason: "User intent was empty. Please provide a description of the desired capability.",
+                recommendedProviderId: null,
+                reason: gap
+                    ? "Capability gap has no required outputs to match against."
+                    : "User intent was empty. Please provide a description of the desired capability.",
             };
         }
 
         // Score each available candidate based on semantic overlap with capabilities and descriptions
-        const scoredCandidates = request.candidateCatalog.map((candidate) => {
+        const scoredCandidates = searchCatalog.map((candidate) => {
             let score = 0;
             const matchedCapabilities: string[] = [];
 
@@ -228,18 +358,24 @@ export class CatalogSemanticAiProvider implements AiDecisionProvider {
             return {
                 status: "NO_SUITABLE_CANDIDATE",
                 recommendedAgentType: null,
-                reason: `No available MetaML component in the candidate catalog matches the requested capability ("${request.userIntent}").`,
+                recommendedProviderId: null,
+                reason: gap
+                    ? `No candidate provider in the gap's catalog-constrained set matches its required capability.`
+                    : `No available MetaML component in the candidate catalog matches the requested capability ("${request.userIntent}").`,
             };
         }
 
-        // Check for genuine ambiguity between top two candidates
+        // Check for score tie between top two candidates
         const runnerUp = scoredCandidates[1];
         if (runnerUp && runnerUp.score === best.score && best.score > 0) {
             return {
                 status: "AMBIGUOUS",
                 recommendedAgentType: best.candidate.agentType,
+                recommendedProviderId: gap ? best.candidate.agentName : null,
                 reason: `Multiple components equally match the intent: '${best.candidate.agentType}' and '${runnerUp.candidate.agentType}'. Selected '${best.candidate.agentType}' based on process context.`,
-                candidateAlternatives: [best.candidate.agentType, runnerUp.candidate.agentType],
+                candidateAlternatives: gap
+                    ? [best.candidate.agentName, runnerUp.candidate.agentName]
+                    : [best.candidate.agentType, runnerUp.candidate.agentType],
             };
         }
 
@@ -250,9 +386,12 @@ export class CatalogSemanticAiProvider implements AiDecisionProvider {
         return {
             status: "RECOMMENDED",
             recommendedAgentType: best.candidate.agentType,
+            recommendedProviderId: gap ? best.candidate.agentName : null,
             reason: `Component '${best.candidate.agentType}' directly satisfies capability (${capsText}) requested for activity '${request.activityId}'.`,
             confidence: Math.min(1.0, 0.6 + best.score * 0.05),
-            candidateAlternatives: scoredCandidates.slice(1, 3).filter((s) => s.score > 0).map((s) => s.candidate.agentType),
+            candidateAlternatives: gap
+                ? scoredCandidates.slice(1, 3).filter((s) => s.score > 0).map((s) => s.candidate.agentName)
+                : scoredCandidates.slice(1, 3).filter((s) => s.score > 0).map((s) => s.candidate.agentType),
         };
     }
 }
@@ -276,11 +415,43 @@ export class OllamaAiDecisionProvider implements AiDecisionProvider {
     }
 
     async evaluate(request: AiDecisionRequest): Promise<AiDecisionResult> {
-        const candidateListStr = request.candidateCatalog
+        const gap = request.capabilityGap;
+
+        // MetaML Scope 6, Phase 6: a capabilityGap-sourced request is restricted to only the
+        // provider ids the existing recommend() step already found catalog-constrained/satisfying
+        // (section 4) - Ollama/Qwen is never shown, and can never pick from, the unrestricted
+        // catalog for a gap decision.
+        const candidatesForPrompt = gap
+            ? request.candidateCatalog.filter((c) => gap.candidateProviderIds.includes(c.agentName))
+            : request.candidateCatalog;
+
+        const candidateListStr = candidatesForPrompt
             .map((c) => `- Component: "${c.agentType}" (Agent Name: "${c.agentName}"): ${c.description} Capabilities: [${c.capabilities.join(", ")}]`)
             .join("\n");
 
-        const systemPrompt = `You are a MetaML component selection engine.
+        const systemPrompt = gap
+            ? `You are a MetaML capability-gap resolution engine.
+A Twin Process Activity requires a capability that is not currently bound to a provider. Your task is to select the
+single best candidate provider to close this capability gap, from ONLY the candidate list given - every candidate in
+that list has already been mechanically verified to satisfy the gap's required contract (required outputs, input
+types, and capability id). You are choosing between already-valid candidates, not judging validity yourself.
+
+CRITICAL RULES:
+1. ONLY select a provider from the provided candidate list, by its exact "Agent Name" value. Never invent or select
+   any unlisted provider, and never return an agent name that is not in the list.
+2. If the candidate list is empty, or none of the candidates are a sensible fit for the gap's context, you MUST
+   return status "NO_SUITABLE_COMPONENT" with providerId: null.
+3. If more than one candidate is an equally reasonable fit and you cannot genuinely distinguish them, return status
+   "AMBIGUOUS" and still name your best guess in providerId.
+4. Never fabricate a business output value - you are selecting an identity (a provider), nothing else.
+5. Output ONLY valid JSON matching this exact schema:
+{
+  "status": "RECOMMENDED" | "NO_SUITABLE_COMPONENT" | "AMBIGUOUS",
+  "providerId": string | null,
+  "agentType": string | null,
+  "reason": string
+}`
+            : `You are a MetaML component selection engine.
 Your task is to analyze a Twin Process Activity, the user's natural-language intent, and a list of available candidate MetaML components.
 
 CRITICAL RULES:
@@ -294,7 +465,23 @@ CRITICAL RULES:
   "reason": string
 }`;
 
-        const userPrompt = `Activity Context:
+        const userPrompt = gap
+            ? `Activity Context:
+- Activity ID: ${request.activityId}
+- Activity Name: ${request.activityName ?? request.activityId}
+- Process: ${request.processKey ?? "TwinProcess"}
+
+Capability Gap (gapId: ${gap.gapId}):
+- Capability Id: ${gap.capabilityId ?? "(none declared)"}
+- Required Outputs: ${gap.requiredOutputs.map((o) => `${o.name}:${o.type}`).join(", ") || "(none)"}
+- Required Inputs: ${gap.requiredInputs.map((i) => `${i.name}:${i.type}`).join(", ") || "(none)"}
+- Available Inputs Right Now: ${Object.entries(gap.availableInputs).map(([k, v]) => `${k}:${v}`).join(", ") || "(none)"}
+
+Already-Valid Candidate Providers (verified against the gap's required contract):
+${candidateListStr || "(none - no candidate currently satisfies this gap)"}
+
+Select the single best candidate provider by its exact Agent Name, or return NO_SUITABLE_COMPONENT if the list is empty.`
+            : `Activity Context:
 - Activity ID: ${request.activityId}
 - Activity Name: ${request.activityName ?? request.activityId}
 - Process: ${request.processKey ?? "TwinProcess"}
@@ -362,13 +549,17 @@ Select the single best matching component or return NO_SUITABLE_COMPONENT.`;
                 ? parsed.agentType.trim()
                 : (typeof parsed.recommendedAgentType === "string" ? parsed.recommendedAgentType.trim() : null);
 
-            const reason = typeof parsed.reason === "string" && parsed.reason.trim().length > 0
-                ? parsed.reason.trim()
-                : "Model provided decision without explanation.";
+            const reason = typeof parsed.reason === "string" ? parsed.reason.trim() : "";
+            if (!reason) {
+                throw new Error("Ollama response is missing an explanation / reason.");
+            }
+
+            const rawProviderId = typeof parsed.providerId === "string" ? parsed.providerId.trim() : null;
 
             return {
                 status,
                 recommendedAgentType: status === "RECOMMENDED" ? rawAgentType : null,
+                recommendedProviderId: gap && status === "RECOMMENDED" ? rawProviderId : null,
                 reason,
             };
         } catch (err: any) {

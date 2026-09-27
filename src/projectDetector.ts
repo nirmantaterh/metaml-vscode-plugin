@@ -1,13 +1,6 @@
-// Discovery engine for generated MetaML Target Platform projects. Uses only Node's built-in
-// fs/path - no `vscode` import - so it can be unit tested directly against real or synthetic
-// fixture directories on disk, independent of the Extension Development Host.
-//
-// Contains zero hardcoded project/vendor names. The only structural literals it knows about are
-// the ones proven, by inspecting real generated projects, to be stable across all three known
-// generated-project layouts: the lowercase path segment "twin", the directory name "messaging",
-// the filename "PairRegistry.java", and the directory name "status". The non-twin side's folder
-// name ("manufacturing" in one layout, "proxy" or "delegate" in the others) does NOT generalize,
-// so it is deliberately never matched on.
+/**
+ * Detects and classifies generated MetaML Target Platform projects in a workspace.
+ */
 
 import * as fs from "fs";
 import * as path from "path";
@@ -18,15 +11,11 @@ const METADATA_FILENAME = ".metaml-project.properties";
 const PROCESSES_SUBPATH = path.join("src", "main", "resources", "processes");
 const JAVA_SUBPATH = path.join("src", "main", "java");
 
-// Directories never worth descending into while searching for project roots - purely a
-// performance/noise guard, not part of the discovery contract itself.
+// Directories excluded from project root discovery.
 const SEARCH_EXCLUDES = new Set(["node_modules", ".git", "target", "out", ".vscode-test"]);
 
 /**
- * Recursively finds every `.metaml-project.properties` file under `searchRoot` and returns the
- * absolute path to each one's containing directory (one entry per distinct Target Platform).
- * Handles both the "single project workspace" case (the workspace folder IS the project root)
- * and the "parent of multiple projects" case (several matches under one opened folder).
+ * Recursively locates directories containing `.metaml-project.properties` under `searchRoot`.
  */
 export function findMetamlProjectRoots(searchRoot: string): string[] {
     const roots: string[] = [];
@@ -52,10 +41,7 @@ export function findMetamlProjectRoots(searchRoot: string): string[] {
 }
 
 /**
- * Discovers everything about one generated project rooted at `rootPath`. Never throws: a
- * malformed properties file yields a degraded entry (parseError set, processKey undefined,
- * projectId falls back to the directory name) rather than aborting - one bad project must not
- * take down discovery for the rest of the workspace.
+ * Discovers project metadata and BPMN definitions for a project rooted at `rootPath`.
  */
 export function discoverProject(rootPath: string): DiscoveredProject {
     const sourceFile = path.join(rootPath, METADATA_FILENAME);
@@ -134,8 +120,7 @@ function findBpmnPair(rootPath: string, processKey: string | undefined): Process
 
     // Identify the proxy file via the declared processKey first (primary, most reliable signal).
     // Only fall back to filename matching (<processKey>.bpmn) if no file's declared process id
-    // matches - a real fixture proves declared-id matching is required, since twin filenames do
-    // not reliably relate to the proxy's filename by suffix (see readme note below).
+    // matches, since twin filenames do not reliably relate to the proxy's filename by suffix.
     let proxyBpmn = processKey ? bpmnFiles.find((f) => f.processId === processKey) : undefined;
     if (!proxyBpmn && processKey) {
         proxyBpmn = bpmnFiles.find((f) => path.basename(f.path) === `${processKey}.bpmn`);
@@ -151,9 +136,7 @@ function findBpmnPair(rootPath: string, processKey: string | undefined): Process
     let twinBpmn: BpmnFile | undefined;
     let ambiguousBpmns: BpmnFile[] = [];
     if (remaining.length === 1) {
-        // "The other file" rule. Proven necessary: a real fixture pairs `Process_WireTransfer.bpmn`
-        // with `RedCollar.Twin.bpmn` - no filename suffix relates them at all - so whenever exactly
-        // one candidate remains after identifying the proxy, it IS the twin, not merely "probably".
+        // If exactly one BPMN remains after identifying proxy, treat it as twin.
         twinBpmn = remaining[0];
     } else if (remaining.length > 1) {
         twinBpmn = remaining.find((f) => f.processId?.endsWith("_twin"));
@@ -167,10 +150,7 @@ function findBpmnPair(rootPath: string, processKey: string | undefined): Process
     return { proxyBpmn, twinBpmn, ambiguousBpmns };
 }
 
-// Deliberately not a full XML parser (no dependency needed for one attribute). Matches
-// `<...process ... id="...">` for any namespace prefix (bpmn:, bpmn2:, camunda's own export uses
-// bpmn2: throughout this repo's fixtures) and either attribute order (id before or after other
-// attributes), since BPMN files are attribute-order-agnostic XML.
+// Extracts process id from BPMN XML without full XML parser dependency.
 const PROCESS_ID_PATTERN = /<(?:[\w-]+:)?process\b[^>]*\bid\s*=\s*"([^"]+)"/i;
 
 function readBpmnProcessId(filePath: string): string | undefined {
@@ -200,23 +180,16 @@ function classifyJavaSources(rootPath: string): ComponentBuckets {
         const filename = path.basename(file);
 
         if (segments.includes("status")) {
-            // Runtime bucket - GeneratedProcessStatusController is generated unconditionally by
-            // shared generator code for every layout, so this check alone is layout-agnostic.
+            // Runtime status controller.
             buckets.statusFiles.push(file);
         } else if (filename === "PairRegistry.java" || segments.includes("messaging")) {
-            // Messaging bucket. Deliberately never split into proxy/twin sub-buckets: real
-            // fixtures show proxy-side (TaskQueueListener, ResponseQueuePublisher,
-            // ManufacturingMessageListener) and twin-side (TwinMessageListener) classes coexisting
-            // in one flat messaging/ directory - any directory- or filename-based split would be
-            // a guess, not a proven rule.
+            // Messaging infrastructure classes.
             buckets.messagingFiles.push(file);
         } else if (segments.includes("twin")) {
-            // Generalizes across every known layout: worker/twin, delegate/twin, controller/twin,
-            // twin/delegates, twin/events, twin/listeners all contain this literal segment.
+            // Twin component source files.
             buckets.twinFiles.push(file);
         } else {
-            // Generic "main/other side" bucket. Deliberately never labelled "proxy" or
-            // "manufacturing" - those folder names differ per layout and neither generalizes.
+            // Non-twin application source files.
             buckets.mainFiles.push(file);
         }
     }

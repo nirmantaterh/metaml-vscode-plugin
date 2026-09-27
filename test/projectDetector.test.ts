@@ -8,8 +8,7 @@ import { discoverProject, discoverProjects, findMetamlProjectRoots } from "../sr
 // always runs scripts with cwd = package root).
 const FIXTURES = path.join(process.cwd(), "test", "fixtures");
 
-// Acceptance test 1: detects the real RedCollar.Manuf-shaped fixture; projectId falls back to
-// the directory name because that real on-disk file has no projectId key.
+// Detects RedCollar.Manuf-shaped fixture with projectId falling back to directory name:
 test("discovers the RedCollar.Manuf-layout fixture with projectId falling back to directory name", () => {
     const root = path.join(FIXTURES, "redcollar");
     const project = discoverProject(root);
@@ -20,14 +19,13 @@ test("discovers the RedCollar.Manuf-layout fixture with projectId falling back t
     assert.equal(project.processes.twinBpmn?.processId, "RedCollar.Manuf_twin");
 });
 
-// Acceptance test 2: an ordinary non-MetaML folder yields zero discovered project roots.
+// Non-MetaML directory yields zero discovered project roots:
 test("finds zero project roots in an ordinary non-MetaML folder", () => {
     const roots = findMetamlProjectRoots(path.join(FIXTURES, "notmetaml"));
     assert.deepEqual(roots, []);
 });
 
-// Acceptance test 3: classifies a layout-1-style tree correctly, proving no hardcoded
-// "manufacturing" - shared-but-non-special files (signal/, bridge/) land in the generic bucket.
+// Classifies components into twin, main, messaging, and status categories:
 test("classifies the RedCollar.Manuf layout into twin/main/messaging/status buckets", () => {
     const project = discoverProject(path.join(FIXTURES, "redcollar"));
     const basenames = (files: string[]) => files.map((f) => path.basename(f)).sort();
@@ -47,7 +45,7 @@ test("classifies the RedCollar.Manuf layout into twin/main/messaging/status buck
     ]);
 });
 
-// Acceptance test 3b: the mutually-exclusive delegate-based variant classifies the same way.
+// Delegate-based layout variant classification:
 test("classifies the loanApproval (delegate-variant) layout correctly", () => {
     const project = discoverProject(path.join(FIXTURES, "loanapproval"));
     const basenames = (files: string[]) => files.map((f) => path.basename(f)).sort();
@@ -59,8 +57,7 @@ test("classifies the loanApproval (delegate-variant) layout correctly", () => {
     assert.deepEqual(basenames(project.components.statusFiles), ["GeneratedProcessStatusController.java"]);
 });
 
-// Acceptance test 4: layout-3-style tree (no coordination/PairRegistry, "proxy" not
-// "manufacturing" as the non-twin folder name) - messaging bucket must be empty.
+// Layout without PairRegistry coordinates messaging appropriately:
 test("classifies the layout-3 (RedCollarTP) tree without a PairRegistry, messaging bucket empty", () => {
     const project = discoverProject(path.join(FIXTURES, "layout3"));
     const basenames = (files: string[]) => files.map((f) => path.basename(f)).sort();
@@ -69,12 +66,11 @@ test("classifies the layout-3 (RedCollarTP) tree without a PairRegistry, messagi
     assert.deepEqual(basenames(project.components.twinFiles), ["CheckoutTwin.java", "CheckoutTwinWorker.java"]);
     assert.deepEqual(basenames(project.components.mainFiles), ["CheckoutProxy.java", "CheckoutWorker.java"]);
     assert.deepEqual(basenames(project.components.statusFiles), ["GeneratedProcessStatusController.java"]);
-    // proves the classifier never keys on the literal word "proxy" - CheckoutProxy.java still
-    // lands in the generic main bucket alongside CheckoutWorker.java, not a "proxy" bucket.
+    // Confirms the classifier does not key on the literal word "proxy" - CheckoutProxy.java
+    // lands in the main bucket alongside CheckoutWorker.java.
 });
 
-// Acceptance test 5: proxy/twin BPMN pairing via the "other file" rule, not suffix matching -
-// Process_WireTransfer.bpmn + RedCollar.Twin.bpmn have no suffix relationship at all.
+// Verifies proxy/twin BPMN pairing without relying on filename suffix matching:
 test("resolves proxy/twin BPMN pairing without relying on filename suffix", () => {
     const project = discoverProject(path.join(FIXTURES, "wiretransfer"));
     assert.equal(project.processes.proxyBpmn?.processId, "Process_WireTransfer");
@@ -82,8 +78,7 @@ test("resolves proxy/twin BPMN pairing without relying on filename suffix", () =
     assert.deepEqual(project.processes.ambiguousBpmns, []);
 });
 
-// Acceptance test 6: a malformed properties file degrades gracefully rather than throwing, and
-// does not prevent a sibling well-formed project from being fully discovered.
+// Malformed properties degradation:
 test("a malformed properties file degrades to a flagged entry without crashing whole-workspace discovery", () => {
     const projects = discoverProjects([FIXTURES]);
     const malformed = projects.find((p) => p.identity.rootPath === path.join(FIXTURES, "malformed"));
@@ -98,8 +93,7 @@ test("a malformed properties file degrades to a flagged entry without crashing w
     assert.equal(redcollar!.identity.parseError, undefined);
 });
 
-// Acceptance test 7: a workspace root containing multiple generated projects yields one entry
-// per project - proven here via the fixtures directory itself, which contains 6 project roots.
+// Workspace root with multiple projects discovers each independently:
 test("discovers every project independently when the workspace root contains multiple", () => {
     const roots = findMetamlProjectRoots(FIXTURES);
     const names = roots.map((r) => path.basename(r)).sort();
