@@ -72,7 +72,7 @@ MetaML Target Platforms
 ## Requirements
 
 - The MetaML Workbench backend (`wbapi` + `workbench` modules) running locally at
-  `http://127.0.0.1:8082` (configurable via the `metaml.workbenchBaseUrl` setting) - required for
+  `http://localhost:8082` (configurable via the `metaml.workbenchBaseUrl` setting) - required for
   every feature.
 - **For AI-driven evolution specifically**: the MetaML Node Manager (`:8083`, no plugin setting -
   reached via the Workbench) for the authoritative candidate catalog, and a local **Ollama**
@@ -102,6 +102,8 @@ This README covers what the extension does and how to develop it. For everything
 - [LOCAL_RUN_GUIDE.md](LOCAL_RUN_GUIDE.md) — the same ground, Windows-oriented, with troubleshooting.
 - [USER_GUIDE.md](USER_GUIDE.md) — full operator reference for the Target Platform lifecycle
   (Explorer tree, Launch/Stop, Open Target Platform).
+- [MetaML backend handoff guide](https://github.com/nirmantaterh/metaml_su_2026/blob/master/VS_CODE_PLUGIN_HANDOFF.md)
+  — clean-clone backend build, startup, and plugin connectivity verification.
 
 All three predate AI-driven Twin activity evolution and say so at the top; this README's
 [AI-Driven Twin Activity Evolution](#ai-driven-twin-activity-evolution) section above is current

@@ -12,7 +12,7 @@ import { registerCommands, CommandHost } from "./commands";
 
 export function activate(context: vscode.ExtensionContext): void {
     const config = vscode.workspace.getConfiguration("metaml");
-    const client = new WorkbenchClient(config.get<string>("workbenchBaseUrl", "http://127.0.0.1:8082"));
+    const client = new WorkbenchClient(config.get<string>("workbenchBaseUrl", "http://localhost:8082"));
 
     const treeProvider = new MetamlExplorerTreeProvider(client);
     const statusBar = new MetamlStatusBar();

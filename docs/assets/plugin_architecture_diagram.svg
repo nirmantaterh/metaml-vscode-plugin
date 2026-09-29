@@ -1,0 +1,136 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1220" viewBox="0 0 1600 1220" role="img" aria-labelledby="title desc">
+  <title id="title">MetaML VS Code Plugin layered architecture</title>
+  <desc id="desc">A layered architecture diagram showing the developer and VS Code plugin above the WorkbenchClient REST boundary, the MetaML Workbench backend, and supporting runtime services.</desc>
+  <defs>
+    <linearGradient id="pluginBand" x1="0" x2="1" y1="0" y2="1">
+      <stop offset="0" stop-color="#EAF3F9"/>
+      <stop offset="1" stop-color="#D8EAF5"/>
+    </linearGradient>
+    <linearGradient id="backendBand" x1="0" x2="1" y1="0" y2="1">
+      <stop offset="0" stop-color="#E9F0F6"/>
+      <stop offset="1" stop-color="#D8E4EF"/>
+    </linearGradient>
+    <linearGradient id="serviceBand" x1="0" x2="1" y1="0" y2="1">
+      <stop offset="0" stop-color="#F1F4F0"/>
+      <stop offset="1" stop-color="#E2ECE5"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="5" stdDeviation="6" flood-color="#17324D" flood-opacity="0.14"/>
+    </filter>
+    <marker id="arrowBlue" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto">
+      <path d="M0,0 L12,6 L0,12 z" fill="#2B6F9F"/>
+    </marker>
+    <marker id="arrowGreen" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto">
+      <path d="M0,0 L12,6 L0,12 z" fill="#4B7F61"/>
+    </marker>
+    <style>
+      .title { font: 700 30px 'Segoe UI', Arial, sans-serif; fill: #17324D; }
+      .subtitle { font: 400 17px 'Segoe UI', Arial, sans-serif; fill: #5D6B78; }
+      .bandTitle { font: 700 23px 'Segoe UI', Arial, sans-serif; fill: #17324D; }
+      .bandNote { font: 400 15px 'Segoe UI', Arial, sans-serif; fill: #38546B; }
+      .boxTitle { font: 700 17px 'Segoe UI', Arial, sans-serif; fill: #17324D; }
+      .boxText { font: 400 14px 'Segoe UI', Arial, sans-serif; fill: #304756; }
+      .small { font: 400 13px 'Segoe UI', Arial, sans-serif; fill: #5D6B78; }
+      .boundary { font: 700 16px 'Segoe UI', Arial, sans-serif; fill: #FFFFFF; }
+      .boundaryNote { font: 400 14px 'Segoe UI', Arial, sans-serif; fill: #EAF3F9; }
+    </style>
+  </defs>
+
+  <rect width="1600" height="1220" fill="#FFFFFF"/>
+  <text x="800" y="44" text-anchor="middle" class="title">MetaML VS Code Plugin Architecture</text>
+  <text x="800" y="72" text-anchor="middle" class="subtitle">Layered view of ownership, API boundaries, governance, and runtime dependencies</text>
+
+  <!-- Developer entry point -->
+  <rect x="470" y="98" width="660" height="74" rx="16" fill="#17324D" filter="url(#shadow)"/>
+  <text x="800" y="130" text-anchor="middle" class="boundary">Developer in VS Code</text>
+  <text x="800" y="154" text-anchor="middle" class="boundaryNote">Reviews projects, invokes commands, and observes backend-reported state</text>
+
+  <!-- Plugin layer -->
+  <rect x="70" y="205" width="1460" height="300" rx="20" fill="url(#pluginBand)" stroke="#9FC6DD" stroke-width="2"/>
+  <text x="105" y="244" class="bandTitle">VS Code plugin layer</text>
+  <text x="105" y="270" class="bandNote">Client and orchestrator ownership: UI commands, discovery, validation, and request sequencing</text>
+
+  <rect x="105" y="295" width="410" height="112" rx="12" fill="#FFFFFF" stroke="#8EB6CD" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="130" y="328" class="boxTitle">Extension startup</text>
+  <text x="130" y="354" class="boxText">Activation and command wiring</text>
+  <text x="130" y="379" class="small">src/extension.ts and src/commands.ts</text>
+
+  <rect x="595" y="295" width="410" height="112" rx="12" fill="#FFFFFF" stroke="#8EB6CD" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="620" y="328" class="boxTitle">Explorer and discovery</text>
+  <text x="620" y="354" class="boxText">Project tree and read-only BPMN discovery</text>
+  <text x="620" y="379" class="small">projectDetector.ts and tree providers</text>
+
+  <rect x="1085" y="295" width="410" height="112" rx="12" fill="#FFFFFF" stroke="#8EB6CD" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="1110" y="328" class="boxTitle">AI decision and validation</text>
+  <text x="1110" y="354" class="boxText">Candidate-constrained recommendation checks</text>
+  <text x="1110" y="379" class="small">aiDecisionService.ts and model DTOs</text>
+
+  <rect x="340" y="435" width="920" height="48" rx="12" fill="#2B6F9F" filter="url(#shadow)"/>
+  <text x="800" y="465" text-anchor="middle" class="boundary">WorkbenchClient REST boundary</text>
+
+  <!-- Backend layer -->
+  <rect x="70" y="555" width="1460" height="330" rx="20" fill="url(#backendBand)" stroke="#8CAAC3" stroke-width="2"/>
+  <text x="105" y="594" class="bandTitle">MetaML Workbench backend</text>
+  <text x="105" y="620" class="bandNote">Backend ownership: authoritative governance, process and Twin state, and execution coordination</text>
+
+  <rect x="105" y="652" width="330" height="82" rx="11" fill="#FFFFFF" stroke="#8CAAC3" stroke-width="1.5"/>
+  <text x="270" y="687" text-anchor="middle" class="boxTitle">Project / Target Platform APIs</text>
+  <text x="270" y="711" text-anchor="middle" class="boxText">Generate, launch, stop, and inspect</text>
+
+  <rect x="465" y="652" width="330" height="82" rx="11" fill="#FFFFFF" stroke="#8CAAC3" stroke-width="1.5"/>
+  <text x="630" y="687" text-anchor="middle" class="boxTitle">Twin Process APIs</text>
+  <text x="630" y="711" text-anchor="middle" class="boxText">Launch and retrieve Twin records</text>
+
+  <rect x="825" y="652" width="310" height="82" rx="11" fill="#FFFFFF" stroke="#8CAAC3" stroke-width="1.5"/>
+  <text x="980" y="687" text-anchor="middle" class="boxTitle">Connect Activity</text>
+  <text x="980" y="711" text-anchor="middle" class="boxText">Validate and persist links</text>
+
+  <rect x="1165" y="652" width="330" height="82" rx="11" fill="#FFFFFF" stroke="#8CAAC3" stroke-width="1.5"/>
+  <text x="1330" y="687" text-anchor="middle" class="boxTitle">Evolve / Governance</text>
+  <text x="1330" y="711" text-anchor="middle" class="boxText">Policy, approval, and binding</text>
+
+  <rect x="105" y="763" width="330" height="82" rx="11" fill="#FFFFFF" stroke="#8CAAC3" stroke-width="1.5"/>
+  <text x="270" y="798" text-anchor="middle" class="boxTitle">Integration Claim</text>
+  <text x="270" y="822" text-anchor="middle" class="boxText">Hold auto-advance during integration</text>
+
+  <rect x="465" y="763" width="330" height="82" rx="11" fill="#FFFFFF" stroke="#8CAAC3" stroke-width="1.5"/>
+  <text x="630" y="798" text-anchor="middle" class="boxTitle">Bridge</text>
+  <text x="630" y="822" text-anchor="middle" class="boxText">Advance an existing activity</text>
+
+  <rect x="825" y="763" width="310" height="82" rx="11" fill="#FFFFFF" stroke="#8CAAC3" stroke-width="1.5"/>
+  <text x="980" y="798" text-anchor="middle" class="boxTitle">Execution-State</text>
+  <text x="980" y="822" text-anchor="middle" class="boxText">Report status and output evidence</text>
+
+  <rect x="1165" y="763" width="330" height="82" rx="11" fill="#FFFFFF" stroke="#8CAAC3" stroke-width="1.5"/>
+  <text x="1330" y="798" text-anchor="middle" class="boxTitle">Capability-Gap Lifecycle</text>
+  <text x="1330" y="822" text-anchor="middle" class="boxText">Recommend, approve, bind, resolve</text>
+
+  <!-- Supporting services -->
+  <rect x="70" y="936" width="1460" height="214" rx="20" fill="url(#serviceBand)" stroke="#A5BFAE" stroke-width="2"/>
+  <text x="105" y="974" class="bandTitle">Supporting runtime services</text>
+  <text x="105" y="1000" class="bandNote">Catalog, AI, generated runtime, and messaging services used by backend flows</text>
+
+  <rect x="105" y="1022" width="300" height="82" rx="11" fill="#FFFFFF" stroke="#A5BFAE" stroke-width="1.5"/>
+  <text x="255" y="1056" text-anchor="middle" class="boxTitle">Node Manager</text>
+  <text x="255" y="1080" text-anchor="middle" class="boxText">Agent catalog and identities</text>
+
+  <rect x="445" y="1022" width="300" height="82" rx="11" fill="#FFFFFF" stroke="#A5BFAE" stroke-width="1.5"/>
+  <text x="595" y="1056" text-anchor="middle" class="boxTitle">AI provider</text>
+  <text x="595" y="1080" text-anchor="middle" class="boxText">Ollama or configured provider</text>
+
+  <rect x="785" y="1022" width="300" height="82" rx="11" fill="#FFFFFF" stroke="#A5BFAE" stroke-width="1.5"/>
+  <text x="935" y="1056" text-anchor="middle" class="boxTitle">Generated Target Platform</text>
+  <text x="935" y="1080" text-anchor="middle" class="boxText">Generated process runtime</text>
+
+  <rect x="1125" y="1022" width="370" height="82" rx="11" fill="#FFFFFF" stroke="#A5BFAE" stroke-width="1.5"/>
+  <text x="1310" y="1056" text-anchor="middle" class="boxTitle">RabbitMQ / Camunda</text>
+  <text x="1310" y="1080" text-anchor="middle" class="boxText">Where required by runtime flow</text>
+
+  <!-- Layer connectors -->
+  <line x1="800" y1="172" x2="800" y2="205" stroke="#2B6F9F" stroke-width="4" marker-end="url(#arrowBlue)"/>
+  <line x1="800" y1="407" x2="800" y2="435" stroke="#2B6F9F" stroke-width="3"/>
+  <line x1="800" y1="483" x2="800" y2="555" stroke="#2B6F9F" stroke-width="4" marker-end="url(#arrowBlue)"/>
+  <line x1="800" y1="886" x2="800" y2="936" stroke="#4B7F61" stroke-width="4" marker-end="url(#arrowGreen)"/>
+
+  <text x="1440" y="1190" text-anchor="end" class="small">Plugin owns orchestration | Backend owns authority | Services provide runtime capabilities</text>
+</svg>

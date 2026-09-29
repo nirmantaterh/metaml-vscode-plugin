@@ -4,6 +4,10 @@
   "description": "Inspect and operate generated MetaML Target Platform projects (Proxy/Twin, delegates, BPMN) from VS Code.",
   "version": "0.1.0",
   "publisher": "metaml",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nirmantaterh/metaml-vscode-plugin.git"
+  },
   "engines": {
     "vscode": "^1.85.0"
   },
@@ -190,7 +194,7 @@
       "properties": {
         "metaml.workbenchBaseUrl": {
           "type": "string",
-          "default": "http://127.0.0.1:8082",
+          "default": "http://localhost:8082",
           "description": "Base URL of the running MetaML Workbench backend (wbapi module)."
         },
         "metaml.pollIntervalSeconds": {

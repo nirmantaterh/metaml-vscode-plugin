@@ -31,7 +31,7 @@ Generated Target Platform Project
           ▼
    VS Code Plugin (MetaML Workbench Explorer)
           │
-          │ (REST API on http://127.0.0.1:8082)
+          │ (REST API on http://localhost:8082)
           ▼
  MetaML Workbench Backend
           │
@@ -66,18 +66,28 @@ code --install-extension ./metaml-workbench-explorer-0.1.0.vsix --force
 
 ### Step 2: Start the MetaML Workbench Backend
 
-In a terminal, navigate to the `backend` directory of your MetaML Workbench repository and start the server:
+Clone the canonical MetaML repository and build its checked-in backend modules before starting
+`wbapi`. From the MetaML repository root:
 
-```bash
-cd /path/to/metaml-workbench/backend
-mvn spring-boot:run -pl wbapi
+```powershell
+cd .\backend
+.\mvnw.cmd -pl wbapi -am install -DskipTests
+.\mvnw.cmd -pl wbapi spring-boot:run
 ```
 
 Leave this process running in the background. By default, the Workbench listens at:
 ```text
-http://127.0.0.1:8082
+http://localhost:8082
 ```
-*(If your Workbench runs on a custom port or host, you can customize it in VS Code Settings under `metaml.workbenchBaseUrl`).*
+Verify the plugin reachability endpoint in a second terminal:
+
+```powershell
+curl.exe http://localhost:8082/api/v1/wb/transmute/running-projects
+```
+
+For macOS/Linux, replace `mvnw.cmd` with `./mvnw`. The complete two-repository handoff guide is
+available in the [MetaML repository](https://github.com/nirmantaterh/metaml_su_2026/blob/master/VS_CODE_PLUGIN_HANDOFF.md).
+If your Workbench runs on a custom port or host, customize `metaml.workbenchBaseUrl` in VS Code Settings.
 
 ---
 
@@ -171,7 +181,7 @@ After installing, reload VS Code (`Developer: Reload Window` via Command Palette
 | Issue | Cause | Solution |
 |---|---|---|
 | **Plugin does not appear in VS Code** | Extension not installed or workspace not activated | Check installed extensions for *MetaML Workbench Explorer*. Open a folder containing `.metaml-project.properties`. Reload window (`Ctrl+R` / `Cmd+R`). |
-| **Status shows "Workbench unreachable"** | Workbench backend is not running on port 8082 | Start the Workbench (`mvn spring-boot:run -pl wbapi`). Ensure `http://127.0.0.1:8082` is reachable. |
+| **Status shows "Workbench unreachable"** | Workbench backend is not running, or its running-projects endpoint is unavailable | From `backend`, run `./mvnw`/`mvnw.cmd -pl wbapi -am install -DskipTests`, then start `wbapi`. Verify `http://localhost:8082/api/v1/wb/transmute/running-projects`. |
 | **Launch button is missing** | Project already running or context not recognized | If the project is running, `[Open Target Platform]` and `[Stop]` are shown instead. If stopped, verify the latest VSIX package is installed. |
 | **Open Target Platform fails to open browser** | Target Platform is stopped or port is unresolved | Ensure the project is in `Running` state and the Workbench returned an assigned port. |
 
@@ -181,7 +191,7 @@ After installing, reload VS Code (`Developer: Reload Window` via Command Palette
 
 ```text
 [ ] Extension VSIX installed in VS Code
-[ ] Workbench running on http://127.0.0.1:8082
+[ ] Workbench running on http://localhost:8082
 [ ] Generated Target Platform project folder opened in VS Code
 [ ] "MetaML Target Platforms" view visible in Explorer
 [ ] Complete filesystem tree visible and files open on click
