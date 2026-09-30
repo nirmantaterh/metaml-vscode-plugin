@@ -112,6 +112,8 @@ export function activate(context: vscode.ExtensionContext): void {
             targetPlatformUrl ? targetPlatformUrlByProjectId.set(projectId, targetPlatformUrl) : targetPlatformUrlByProjectId.delete(projectId)
         ),
         refresh,
+        refreshTwins: (modelId) => treeProvider.refreshTwins(modelId),
+        clearTwinCache: () => treeProvider.clearTwinCache(),
         client,
         isBusy: (projectId) => busyProjectIds.has(projectId),
         setBusy: (projectId, busy) => (busy ? busyProjectIds.add(projectId) : busyProjectIds.delete(projectId)),

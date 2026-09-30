@@ -149,6 +149,8 @@ export class MetamlExplorerTreeProvider implements vscode.TreeDataProvider<Metam
     private targetPlatformUrlByProjectId = new Map<string, string>();
     // Cache: modelId → resolved twins (populated lazily on first expand; cleared on refresh).
     private twinsByModelId = new Map<string, TwinProcessRecord[]>();
+    // Ensures an earlier lazy fetch cannot overwrite a newer targeted refresh.
+    private twinRefreshGeneration = new Map<string, number>();
 
     constructor(private readonly client: WorkbenchClient) {}
 
@@ -172,6 +174,51 @@ export class MetamlExplorerTreeProvider implements vscode.TreeDataProvider<Metam
         if (changed) {
             this.onDidChangeTreeDataEmitter.fire();
         }
+    }
+
+    /**
+     * Re-fetches one model's Twin snapshot after a known Twin mutation.
+     * Failed requests deliberately retain the last known-good value.
+     */
+    async refreshTwins(modelId: string): Promise<void> {
+        const generation = (this.twinRefreshGeneration.get(modelId) ?? 0) + 1;
+        this.twinRefreshGeneration.set(modelId, generation);
+        let result;
+        try {
+            result = await this.client.getTwinProcesses(modelId);
+        } catch {
+            return;
+        }
+
+        if (this.twinRefreshGeneration.get(modelId) !== generation) {
+            return;
+        }
+
+        if (!result.ok) {
+            return;
+        }
+
+        const fresh = sortTwinProcesses(result.data);
+        if (twinProcessListsEqual(this.twinsByModelId.get(modelId), fresh)) {
+            return;
+        }
+
+        this.twinsByModelId.set(modelId, fresh);
+        // A full provider refresh reconstructs stale TwinProcessItem instances whose
+        // embedded activityLinks came from the previous cached snapshot.
+        this.onDidChangeTreeDataEmitter.fire();
+    }
+
+    /** Clears lazily fetched Twin data for an explicit user-triggered MetaML refresh. */
+    clearTwinCache(): void {
+        if (this.twinsByModelId.size === 0 && this.twinRefreshGeneration.size === 0) {
+            return;
+        }
+        for (const modelId of this.twinRefreshGeneration.keys()) {
+            this.twinRefreshGeneration.set(modelId, (this.twinRefreshGeneration.get(modelId) ?? 0) + 1);
+        }
+        this.twinsByModelId.clear();
+        this.onDidChangeTreeDataEmitter.fire();
     }
 
     getTreeItem(element: MetamlTreeItem): vscode.TreeItem {
@@ -225,18 +272,7 @@ export class MetamlExplorerTreeProvider implements vscode.TreeDataProvider<Metam
             const cached = this.twinsByModelId.get(element.modelId);
 
             // Asynchronously refresh twin processes and update only when data changed.
-            this.client.getTwinProcesses(element.modelId).then((result) => {
-                const fresh = result.ok ? sortTwinProcesses(result.data) : [];
-                if (!result.ok && cached !== undefined) {
-                    // A transient fetch failure should not blow away already-known-good data.
-                    return;
-                }
-                if (twinProcessListsEqual(cached, fresh)) {
-                    return;
-                }
-                this.twinsByModelId.set(element.modelId, fresh);
-                this.onDidChangeTreeDataEmitter.fire(element);
-            });
+            void this.refreshTwins(element.modelId);
 
             if (cached !== undefined) {
                 if (cached.length === 0) {

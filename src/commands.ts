@@ -24,6 +24,8 @@ export interface CommandHost {
     getTargetPlatformUrl(projectId: string): string | undefined;
     setTargetPlatformUrl(projectId: string, targetPlatformUrl: string | undefined): void;
     refresh(additionalRoot?: string): Promise<void>;
+    refreshTwins(modelId: string): Promise<void>;
+    clearTwinCache(): void;
     client: WorkbenchClient;
 
     /**
@@ -40,7 +42,10 @@ export function registerCommands(context: vscode.ExtensionContext, host: Command
         vscode.commands.registerCommand("metaml.openTargetPlatform", (item?: ProjectItem) => openTargetPlatform(host, item)),
         vscode.commands.registerCommand("metaml.launchTwinProcess", (item?: ProjectItem) => launchTwinProcess(host, item)),
         vscode.commands.registerCommand("metaml.stop", (item?: ProjectItem) => stop(host, item)),
-        vscode.commands.registerCommand("metaml.refresh", () => host.refresh()),
+        vscode.commands.registerCommand("metaml.refresh", () => {
+            host.clearTwinCache();
+            return host.refresh();
+        }),
         vscode.commands.registerCommand("metaml.openFile", (filePath: string) => openFile(filePath)),
         vscode.commands.registerCommand("metaml.evolveActivity", (item?: TwinActivityItem) => evolveActivity(host, item)),
         vscode.commands.registerCommand("metaml.aiIntegrateActivity", (item?: TwinActivityItem | TwinProcessItem) => aiIntegrateActivity(host, item)),
@@ -192,13 +197,11 @@ async function launchTwinProcess(host: CommandHost, item: ProjectItem | undefine
     }
 
     const twin = result.data;
+    await host.refreshTwins(modelId);
     vscode.window.showInformationMessage(
         `MetaML: launched Twin process '${twin.id}' (status ${twin.status ?? "UNKNOWN"}) for model ${modelId}. ` +
             `Expand "Twin Processes" to connect an activity.`
     );
-    // Existing discovery path: the tree re-reads twins per model on refresh, so the new Twin shows
-    // up through the same mechanism as any other, with no tree changes needed here.
-    await host.refresh();
 }
 
 async function stop(host: CommandHost, item: ProjectItem | undefined): Promise<void> {
@@ -376,10 +379,10 @@ async function connectActivity(host: CommandHost, item?: TwinProcessItem): Promi
     );
 
     if (result.ok) {
+        await host.refreshTwins(item.twin.modelId);
         vscode.window.showInformationMessage(
             `MetaML: Activity '${trimmedId}' connected to twin process. It is now available for component integration.`
         );
-        await host.refresh();
     } else {
         vscode.window.showErrorMessage(`MetaML: Failed to connect activity - ${result.message}`);
     }
@@ -493,6 +496,7 @@ async function aiIntegrateActivity(host: CommandHost, item?: TwinActivityItem | 
                 );
                 return;
             }
+            await host.refreshTwins(item.twin.modelId);
         }
     } else {
         vscode.window.showWarningMessage("Please select a Twin Activity or Twin Process in the MetaML Explorer.");

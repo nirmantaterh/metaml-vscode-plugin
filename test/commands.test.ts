@@ -10,6 +10,7 @@ const openedUrls: string[] = [];
 let quickPickResult: any;
 let confirmation = "Cancel";
 let aiProvider = "semantic";
+let inputBoxResults: Array<string | undefined> = [];
 
 const vscodeMock = {
     TreeItem: class {
@@ -32,6 +33,8 @@ const vscodeMock = {
         showInformationMessage: async () => confirmation,
         showWarningMessage: async () => undefined,
         showErrorMessage: async () => undefined,
+        showInputBox: async () => inputBoxResults.shift(),
+        createOutputChannel: () => ({ appendLine: () => undefined, show: () => undefined }),
         withProgress: async (_options: unknown, task: () => unknown) => task(),
     },
     workspace: {
@@ -54,6 +57,7 @@ const originalLoad = (Module as any)._load;
 };
 
 const { registerCommands } = require("../src/commands") as typeof import("../src/commands");
+const { TwinProcessItem } = require("../src/explorerTreeProvider") as typeof import("../src/explorerTreeProvider");
 
 const project: DiscoveredProject = {
     identity: {
@@ -90,7 +94,7 @@ function gap(status: CapabilityGapRecord["status"] = "RECOMMENDED"): CapabilityG
     };
 }
 
-function register(client: Record<string, any>, targetPlatformUrl?: string) {
+function register(client: Record<string, any>, targetPlatformUrl?: string, hostOverrides: Record<string, any> = {}) {
     const context = { subscriptions: [] as { dispose(): void }[] } as any;
     registerCommands(context, {
         getProjects: () => [project],
@@ -101,9 +105,12 @@ function register(client: Record<string, any>, targetPlatformUrl?: string) {
         getTargetPlatformUrl: () => targetPlatformUrl,
         setTargetPlatformUrl: () => undefined,
         refresh: async () => undefined,
+        refreshTwins: async () => undefined,
+        clearTwinCache: () => undefined,
         client: client as any,
         isBusy: () => false,
         setBusy: () => undefined,
+        ...hostOverrides,
     });
 }
 
@@ -115,6 +122,99 @@ test("openTargetPlatform opens the refreshed backend URL, not a stale ProjectIte
 
     assert.deepEqual(openedUrls, ["https://new.example.com/runtime"]);
     assert.equal(openedUrls.includes("https://old.example.com/runtime"), false);
+});
+
+test("launchTwinProcess refreshes the affected Twin model immediately after success", async () => {
+    const refreshedModels: string[] = [];
+    const twinProject = { ...project, identity: { ...project.identity, modelId: "model-1" } };
+    register(
+        { launchTwinProcess: async () => ({ ok: true, data: { id: "twin-1", status: "RUNNING" } }) },
+        undefined,
+        { refreshTwins: async (modelId: string) => { refreshedModels.push(modelId); } }
+    );
+
+    await handlers.get("metaml.launchTwinProcess")!({ project: twinProject });
+
+    assert.deepEqual(refreshedModels, ["model-1"]);
+});
+
+test("connectActivity refreshes the selected Twin model immediately after success", async () => {
+    inputBoxResults = ["Task_KYC"];
+    const refreshedModels: string[] = [];
+    const item = new TwinProcessItem({
+        id: "twin-1",
+        modelId: "model-1",
+        projectId: "project-1",
+        status: "RUNNING",
+        launchedAt: null,
+        activityLinks: [],
+    });
+    register(
+        { connectActivity: async () => ({ ok: true, data: item.twin }) },
+        undefined,
+        { refreshTwins: async (modelId: string) => { refreshedModels.push(modelId); } }
+    );
+
+    await handlers.get("metaml.connectActivity")!(item);
+
+    assert.deepEqual(refreshedModels, ["model-1"]);
+});
+
+test("AI integration refreshes the Twin model after it connects a previously unlinked activity", async () => {
+    aiProvider = "semantic";
+    confirmation = "Confirm & Integrate";
+    inputBoxResults = ["Task_KYC", "Assess customer credit risk"];
+    const refreshedModels: string[] = [];
+    const item = new TwinProcessItem({
+        id: "twin-1",
+        modelId: "model-1",
+        projectId: "project-1",
+        status: "RUNNING",
+        launchedAt: null,
+        activityLinks: [],
+    });
+    const executionState = {
+        activityId: "Task_KYC",
+        twinActivityId: "Task_KYC",
+        agentName: "credit-risk-agent",
+        status: "EXECUTED",
+        summary: null,
+        output: {},
+        activeInstances: [],
+    };
+    register(
+        {
+            connectActivity: async () => ({ ok: true, data: item.twin }),
+            getActivityExecutionState: async () => ({ ok: true, data: executionState }),
+            requestComponentIntegration: async () => ({ ok: true, data: {} }),
+            listAgents: async () => ({ ok: true, data: [{
+                agentType: "credit-risk-assessor",
+                agentName: "credit-risk-agent",
+                description: "Assess customer credit risk",
+                capabilities: ["credit risk assessment"],
+            }] }),
+            evolveActivity: async () => ({ ok: true, data: { approved: true, agentName: "credit-risk-agent" } }),
+            bridgeActivity: async () => ({ ok: true, data: { approved: true, agentName: "credit-risk-agent" } }),
+        },
+        undefined,
+        { refreshTwins: async (modelId: string) => { refreshedModels.push(modelId); } }
+    );
+
+    await handlers.get("metaml.aiIntegrateActivity")!(item);
+
+    assert.deepEqual(refreshedModels, ["model-1"]);
+});
+
+test("manual MetaML refresh clears the Twin cache before refreshing project status", async () => {
+    const calls: string[] = [];
+    register({}, undefined, {
+        clearTwinCache: () => { calls.push("clear"); },
+        refresh: async () => { calls.push("refresh"); },
+    });
+
+    await handlers.get("metaml.refresh")!();
+
+    assert.deepEqual(calls, ["clear", "refresh"]);
 });
 
 test("aiResolveCapabilityGap never binds or bridges after malformed Qwen output", async () => {
